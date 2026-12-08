@@ -67,39 +67,35 @@ export function getTotalMinutes(overtime: boolean, iso?: string): number {
 }
 
 /**
- * Slots que servem de base para a meta definida pelo PCP.
- * A meta é sempre cadastrada para um dia sem hora extra (jornada regular),
- * então o "meta/hora" é calculado dividindo a meta pelos slots base.
+ * Slots entre os quais a meta do PCP é repartida.
+ * A meta digitada é o TOTAL do dia: com hora extra (até 19h) o total não muda,
+ * só passa a ser dividido por mais horas (meta/hora menor).
  * Em sexta-feira e fins de semana a jornada é reduzida e a base segue essa jornada.
  */
-export function getBaseGoalSlots(iso?: string): TimeSlot[] {
-  if (iso && isShortDay(iso)) return ALL_TIME_SLOTS.filter((s) => s.index <= 7);
-  return REGULAR_TIME_SLOTS;
+export function getBaseGoalSlots(iso?: string, overtime = false): TimeSlot[] {
+  return getGoalTimeSlots(overtime, iso);
 }
 
-export function getBaseGoalMinutes(iso?: string): number {
-  return getBaseGoalSlots(iso).reduce((s, t) => s + t.minutes, 0);
+export function getBaseGoalMinutes(iso?: string, overtime = false): number {
+  return getBaseGoalSlots(iso, overtime).reduce((s, t) => s + t.minutes, 0);
 }
 
 /**
- * Meta total efetiva do dia. Mantém a meta/hora constante e escala
- * o total quando há hora extra (acrescentando as horas extras à mesma cadência).
+ * Meta total efetiva do dia = exatamente a meta digitada pelo PCP,
+ * com ou sem hora extra (a hora extra só redistribui a meta por hora).
  */
-export function effectiveDayGoal(baseGoal: number, overtime: boolean, iso?: string): number {
-  const base = getBaseGoalSlots(iso).length;
-  if (base === 0) return baseGoal;
-  const actual = getGoalTimeSlots(overtime, iso).length;
-  return Math.round((baseGoal * actual) / base);
+export function effectiveDayGoal(baseGoal: number, _overtime: boolean, _iso?: string): number {
+  return baseGoal;
 }
 
 /**
  * Meta esperada para um slot específico.
  * Regra: o slot das 8h (index 0) recebe metade da meta/hora padrão;
  * a metade economizada é distribuída igualmente entre os demais slots base.
- * Slots fora da jornada base (hora extra) usam a meta/hora padrão.
+ * Com hora extra, as horas 18h e 19h entram na divisão como as demais.
  */
-export function expectedForSlot(baseGoal: number, slotIndex: number, iso?: string): number {
-  const baseSlots = getBaseGoalSlots(iso);
+export function expectedForSlot(baseGoal: number, slotIndex: number, iso?: string, overtime = false): number {
+  const baseSlots = getBaseGoalSlots(iso, overtime);
   const n = baseSlots.length;
   if (n === 0 || baseGoal <= 0) return 0;
   const hourly = baseGoal / n;

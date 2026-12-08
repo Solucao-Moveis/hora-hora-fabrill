@@ -103,7 +103,7 @@ async function exportReportPdf({
 }) {
   const slots = getApontamentoSlots(date);
   const goalSlots = getGoalTimeSlots(overtime, date);
-  const baseSlotsCount = getBaseGoalSlots(date).length || 1;
+  const baseSlotsCount = getBaseGoalSlots(date, overtime).length || 1;
   const totalMeta = goals.reduce((s, g) => s + effectiveDayGoal(g.goal, overtime, date), 0);
   const totalReal = entries.reduce((s, e) => s + e.quantity, 0);
   const totalPct = totalMeta > 0 ? Math.round((totalReal / totalMeta) * 100) : 0;
@@ -246,7 +246,7 @@ async function exportReportPdf({
         const inGoal = goalSlots.some((g) => g.index === slots[slotIdx].index);
         const val = data.cell.raw;
         if (baseGoal > 0 && inGoal && val !== "—") {
-           const expected = expectedForSlot(baseGoal, slots[slotIdx].index, date);
+           const expected = expectedForSlot(baseGoal, slots[slotIdx].index, date, overtime);
            const displayedMeta = Math.max(1, Math.round(expected));
            const q = Number(val);
            const ratio = displayedMeta > 0 ? q / displayedMeta : 0;
@@ -514,7 +514,7 @@ export function Dashboard({ restrictAreaIds }: Props) {
   const leadersByArea = leadersQ.data ?? {};
   const apontamentoSlots = getApontamentoSlots(date);
   const goalSlots = getGoalTimeSlots(overtime, date);
-  const baseSlots = getBaseGoalSlots(date);
+  const baseSlots = getBaseGoalSlots(date, overtime);
   const baseSlotsCount = baseSlots.length || 1;
 
   // BAR DATA: meta vs realizado por máquina
@@ -537,7 +537,7 @@ export function Dashboard({ restrictAreaIds }: Props) {
   let cumExpected = 0;
   const expectedBySlotIndex = new Map<number, number>();
   for (const gs of goalSlots) {
-    cumExpected += expectedForSlot(totalBaseGoal, gs.index, date);
+    cumExpected += expectedForSlot(totalBaseGoal, gs.index, date, overtime);
     expectedBySlotIndex.set(gs.index, cumExpected);
   }
   const lineData = apontamentoSlots.map((slot) => {
@@ -1130,7 +1130,7 @@ function Heatmap({
   }
   const slots = getApontamentoSlots(date);
   const goalSlots = getGoalTimeSlots(overtime, date);
-  const baseSlotsCount = getBaseGoalSlots(date).length || 1;
+  const baseSlotsCount = getBaseGoalSlots(date, overtime).length || 1;
   return (
     <div className="overflow-x-auto">
       <table className="w-full min-w-[720px] text-xs">
@@ -1189,7 +1189,7 @@ function Heatmap({
                       {slots.map((s, i) => {
                         const e = entries.find((x) => x.machine_id === m.id && x.hour_slot === s.index);
                         const inGoal = goalSlots.some((g) => g.index === s.index);
-                        const slotExpected = expectedForSlot(baseGoal, s.index, date);
+                        const slotExpected = expectedForSlot(baseGoal, s.index, date, overtime);
                         const lunchCell = i === 5 ? (
                           <td key={`lunch-${m.id}`} className="bg-muted/40 px-1 py-1 text-center text-[10px] text-muted-foreground">
                             almoço

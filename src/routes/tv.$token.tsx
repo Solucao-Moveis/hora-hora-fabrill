@@ -114,8 +114,8 @@ function slotProgress(slot: TimeSlot, nowMin: number): number {
 }
 
 /** Meta esperada até agora para uma meta-base, somando os slots já decorridos. */
-function expectedUntilNow(baseGoal: number, goalSlots: TimeSlot[], nowMin: number, date: string): number {
-  return goalSlots.reduce((s, slot) => s + expectedForSlot(baseGoal, slot.index, date) * slotProgress(slot, nowMin), 0);
+function expectedUntilNow(baseGoal: number, goalSlots: TimeSlot[], nowMin: number, date: string, overtime: boolean): number {
+  return goalSlots.reduce((s, slot) => s + expectedForSlot(baseGoal, slot.index, date, overtime) * slotProgress(slot, nowMin), 0);
 }
 
 function useAnimatedNumber(target: number, ms = 900): number {
@@ -293,11 +293,11 @@ function TvBoard({
         // dá pra produzir (atual + futuras, sem lançamento), no peso da meta hora a hora.
         const remainingSlots = goalSlots.filter((s) => !launched.has(s.index) && minutesOf(s.end) > nowMin);
         const missing = Math.max(0, dayGoal - realized);
-        const weightSum = remainingSlots.reduce((s, slot) => s + expectedForSlot(baseGoal, slot.index, date), 0);
+        const weightSum = remainingSlots.reduce((s, slot) => s + expectedForSlot(baseGoal, slot.index, date, overtime), 0);
         const neededBySlot = new Map<number, number>();
         if (missing > 0 && weightSum > 0) {
           remainingSlots.forEach((slot) =>
-            neededBySlot.set(slot.index, Math.ceil((missing * expectedForSlot(baseGoal, slot.index, date)) / weightSum)),
+            neededBySlot.set(slot.index, Math.ceil((missing * expectedForSlot(baseGoal, slot.index, date, overtime)) / weightSum)),
           );
         }
         return {
@@ -310,7 +310,7 @@ function TvBoard({
           realized,
           byslot: new Map(mine.map((e) => [e.hour_slot, e.quantity])),
           operator: operators.find((o) => o.machine_id === m.id)?.operator_name?.trim() ?? "",
-          expectedNow: expectedUntilNow(baseGoal, goalSlots, nowMin, date),
+          expectedNow: expectedUntilNow(baseGoal, goalSlots, nowMin, date, overtime),
         };
       }),
     // nowMin muda a cada segundo; o ritmo só precisa de precisão por minuto
@@ -562,7 +562,7 @@ function TvBoard({
                   {slots.map((s, i) => {
                     const qty = r.byslot.get(s.index);
                     const inGoal = goalSlots.some((g) => g.index === s.index);
-                    const expected = expectedForSlot(r.baseGoal, s.index, date);
+                    const expected = expectedForSlot(r.baseGoal, s.index, date, overtime);
                     const shownMeta = Math.max(1, Math.round(expected));
                     const end = minutesOf(s.end);
                     const isNow = currentSlot?.index === s.index;
