@@ -489,6 +489,7 @@ export type Database = {
         Row: {
           active: boolean
           area_id: string
+          area_id_2: string | null
           created_at: string
           created_by: string | null
           id: string
@@ -498,6 +499,7 @@ export type Database = {
         Insert: {
           active?: boolean
           area_id: string
+          area_id_2?: string | null
           created_at?: string
           created_by?: string | null
           id?: string
@@ -507,6 +509,7 @@ export type Database = {
         Update: {
           active?: boolean
           area_id?: string
+          area_id_2?: string | null
           created_at?: string
           created_by?: string | null
           id?: string

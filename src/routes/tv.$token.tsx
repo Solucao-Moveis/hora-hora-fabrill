@@ -59,9 +59,10 @@ function fmtDuration(ms: number): string {
 }
 
 function shortMachineName(name: string, areaName: string): string {
-  const drop = new Set(["manual", "máquina", "maquina", "a", "laser",...areaName.toLowerCase().split(/\s+/)]);
+  const drop = new Set(["manual", "máquina", "maquina", "estação", "a", "laser", ...areaName.toLowerCase().split(/\s+/)]);
   const kept = name.split(/\s+/).filter((w) => !drop.has(w.toLowerCase()));
-  const out = kept.join(" ").trim();
+  // "Máquina de pintura cadeira" sobra "de cadeira": tira o "de" do começo
+  const out = kept.join(" ").replace(/^de\s+/i, "").trim();
   return out ? out.charAt(0).toUpperCase() + out.slice(1) : name;
 }
 
@@ -214,9 +215,12 @@ function TvPage() {
       const before = prev.get(key) ?? 0;
       if (qty === before) return;
       const [machineId, slotIdx] = key.split(":");
+      const machine = data.machines.find((m) => m.id === machineId);
+      const sector = data.sectors.find((s) => s.id === machine?.area_id)?.name ?? "";
+      const short = shortMachineName(machine?.name ?? "", sector);
       events.push({
         key,
-        machine: shortMachineName(data.machines.find((m) => m.id === machineId)?.name ?? "", data.areaName),
+        machine: data.sectors.length > 1 ? `${sector} ${short}` : short,
         slot: slots.find((s) => s.index === Number(slotIdx))?.label ?? "",
         delta: qty - before,
         at: Date.now(),
@@ -257,6 +261,29 @@ function TvPage() {
 
 type TvData = Awaited<ReturnType<typeof fetchTvScreen>>;
 
+type SectorRow = { dayGoal: number; realized: number; expectedNow: number; missing: number; remainingCount: number };
+
+/** Placar de um setor (soma das linhas dele). */
+function summarize(rows: SectorRow[]) {
+  const totalGoal = rows.reduce((s, r) => s + r.dayGoal, 0);
+  const totalReal = rows.reduce((s, r) => s + r.realized, 0);
+  const totalExpected = Math.round(rows.reduce((s, r) => s + r.expectedNow, 0));
+  const pctTone: Tone = totalGoal > 0 ? toneFor(totalReal / totalGoal) : "neutral";
+  const paceTone: Tone = totalExpected > 0 ? toneFor(totalReal / totalExpected) : "neutral";
+  return {
+    totalGoal,
+    totalReal,
+    totalExpected,
+    pace: totalReal - totalExpected,
+    totalMissing: rows.reduce((s, r) => s + r.missing, 0),
+    sectorPerHour: rows.reduce((s, r) => s + (r.remainingCount > 0 ? r.missing / r.remainingCount : 0), 0),
+    sectorHoursLeft: Math.max(0, ...rows.map((r) => r.remainingCount)),
+    pct: totalGoal > 0 ? Math.round((totalReal / totalGoal) * 100) : 0,
+    pctTone,
+    paceTone,
+  };
+}
+
 function TvBoard({
   data,
   date,
@@ -272,7 +299,8 @@ function TvBoard({
   offline: boolean;
   updatedAt: number;
 }) {
-  const { machines, goals, entries, operators, overtime } = data;
+  const { machines, goals, entries, operators, overtime, sectors } = data;
+  const multi = sectors.length > 1;
   const slots = getApontamentoSlots(date);
   const goalSlots = getGoalTimeSlots(overtime, date);
   const nowMin = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
@@ -318,16 +346,17 @@ function TvBoard({
     [machines, goals, entries, operators, overtime, date, Math.floor(nowMin)],
   );
 
-  const totalGoal = rows.reduce((s, r) => s + r.dayGoal, 0);
-  const totalReal = rows.reduce((s, r) => s + r.realized, 0);
-  const totalExpected = Math.round(rows.reduce((s, r) => s + r.expectedNow, 0));
-  const pace = totalReal - totalExpected;
-  const totalMissing = rows.reduce((s, r) => s + r.missing, 0);
-  const sectorPerHour = rows.reduce((s, r) => s + (r.remainingCount > 0 ? r.missing / r.remainingCount : 0), 0);
-  const sectorHoursLeft = Math.max(0, ...rows.map((r) => r.remainingCount));
-  const pct = totalGoal > 0 ? Math.round((totalReal / totalGoal) * 100) : 0;
-  const pctTone: Tone = totalGoal > 0 ? toneFor(totalReal / totalGoal) : "neutral";
-  const paceTone: Tone = totalExpected > 0 ? toneFor(totalReal / totalExpected) : "neutral";
+  const { totalGoal, totalReal, totalExpected, pace, totalMissing, sectorPerHour, sectorHoursLeft, pct, pctTone, paceTone } =
+    summarize(rows);
+
+  // Com dois setores na tela, linha sem meta e sem lançamento hoje não ocupa espaço
+  const blocks = sectors.map((sector) => ({
+    sector,
+    rows: rows.filter((r) => r.machine.area_id === sector.id && (!multi || r.baseGoal > 0 || r.byslot.size > 0)),
+  }));
+  const gridRows = blocks
+    .flatMap((b) => [...(multi ? ["auto"] : []), ...Array(Math.max(multi ? 1 : 0, b.rows.length)).fill("minmax(0, 1fr)")])
+    .join(" ");
   const animReal = useAnimatedNumber(totalReal);
   const latest = fresh[fresh.length - 1];
   const secsAgo = Math.max(0, Math.round((now.getTime() - updatedAt) / 1000));
@@ -419,7 +448,7 @@ function TvBoard({
       )}
 
       {/* ======== PLACAR ======== */}
-      <section className="grid shrink-0 grid-cols-4 gap-[1.2vh]">
+      {!multi && <section className="grid shrink-0 grid-cols-4 gap-[1.2vh]">
         <div className="flex items-center gap-[1.4vw] rounded-2xl border bg-card px-[1.6vw] py-[1.2vh] shadow-sm">
           <ProgressRing pct={pct} tone={pctTone} />
           <div>
@@ -488,7 +517,7 @@ function TvBoard({
             <div className="text-[clamp(1.2rem,3.4vh,3rem)] font-black leading-none text-muted-foreground">Fora do turno</div>
           )}
         </div>
-      </section>
+      </section>}
 
       {/* ======== MAPA DE CALOR ======== */}
       <section className="flex min-h-0 flex-1 flex-col rounded-2xl border bg-card p-[1.2vh] shadow-sm">
@@ -499,7 +528,7 @@ function TvBoard({
         ) : (
           <div
             className="grid min-h-0 flex-1 gap-[0.6vh]"
-            style={{ gridTemplateColumns: gridCols, gridTemplateRows: `auto repeat(${rows.length}, minmax(0, 1fr))` }}
+            style={{ gridTemplateColumns: gridCols, gridTemplateRows: `auto ${gridRows}` }}
           >
             {/* cabeçalho das horas */}
             <div />
@@ -525,7 +554,15 @@ function TvBoard({
             </div>
 
             {/* linhas */}
-            {rows.map((r) => {
+            {blocks.map((block) => (
+              <Fragment key={block.sector.id}>
+              {multi && <SectorStrip name={block.sector.name} rows={block.rows} overtime={overtime} />}
+              {multi && block.rows.length === 0 && (
+                <div className="col-span-full flex items-center justify-center rounded-xl bg-muted/40 text-[clamp(0.9rem,2vh,1.6rem)] text-muted-foreground">
+                  Nenhuma meta ou lançamento hoje neste setor.
+                </div>
+              )}
+              {block.rows.map((r) => {
               const rPct = r.dayGoal > 0 ? Math.round((r.realized / r.dayGoal) * 100) : 0;
               const rTone: Tone = r.dayGoal > 0 ? toneFor(r.realized / r.dayGoal) : "neutral";
               const rPaceUp = r.realized >= Math.round(r.expectedNow);
@@ -551,7 +588,7 @@ function TvBoard({
                     )}
                     <div className="min-w-0">
                       <div className="line-clamp-2 break-words text-[min(36cqh,17cqw)] font-extrabold leading-[1.05]">
-                        {shortMachineName(r.machine.name, data.areaName)}
+                        {shortMachineName(r.machine.name, block.sector.name)}
                       </div>
                       <div className={cn("truncate text-[min(20cqh,10cqw)] leading-tight", codi?.stopped ? "font-bold text-foreground/80" : codi ? "font-semibold text-foreground/70" : "text-muted-foreground")}>
                         {codi?.stopped ? codi.label : r.operator || "sem operador"}
@@ -634,16 +671,16 @@ function TvBoard({
 
                   <div className={cn(CELL, "flex min-w-0 flex-col justify-center rounded-xl bg-muted/60 px-[0.8vw]")}>
                     <div className="flex items-center justify-between gap-1 leading-none">
-                      <span className={cn("text-[min(42cqh,18cqw)] font-black tabular-nums", TONE_TEXT[rTone])}>
+                      <span className={cn("text-[min(42cqh,17cqw)] font-black tabular-nums", TONE_TEXT[rTone])}>
                         {r.dayGoal > 0 ? `${rPct}%` : "–"}
                       </span>
-                      <span className="flex items-center gap-1 text-[min(27cqh,12cqw)] font-extrabold tabular-nums text-foreground/75">
+                      <span className="flex items-center gap-1 text-[min(27cqh,10.5cqw)] font-extrabold tabular-nums text-foreground/75">
                         {r.realized}/{r.dayGoal || "–"}
                         {r.dayGoal > 0 && r.expectedNow > 0 && (
                           rPaceUp ? (
-                            <TrendingUp className="h-[24cqh] w-[24cqh] text-success" />
+                            <TrendingUp className="h-[min(24cqh,9cqw)] w-[min(24cqh,9cqw)] shrink-0 text-success" />
                           ) : (
-                            <TrendingDown className="h-[24cqh] w-[24cqh] text-destructive" />
+                            <TrendingDown className="h-[min(24cqh,9cqw)] w-[min(24cqh,9cqw)] shrink-0 text-destructive" />
                           )
                         )}
                       </span>
@@ -662,7 +699,9 @@ function TvBoard({
                   </div>
                 </Fragment>
               );
-            })}
+              })}
+              </Fragment>
+            ))}
           </div>
         )}
       </section>
@@ -678,6 +717,56 @@ function TvBoard({
           hora passada sem lançamento
         </span>
       </footer>
+    </div>
+  );
+}
+
+/** Faixa com o placar de um setor, usada quando a TV mostra dois setores. */
+function SectorStrip({ name, rows, overtime }: { name: string; rows: SectorRow[]; overtime: boolean }) {
+  const t = summarize(rows);
+  const real = useAnimatedNumber(t.totalReal);
+  const strong = "text-[clamp(1.1rem,3.2vh,2.8rem)] font-black leading-none tabular-nums";
+  const small = "text-[clamp(0.7rem,1.6vh,1.3rem)] font-semibold text-muted-foreground";
+  return (
+    <div className="col-span-full mt-[0.6vh] flex items-center gap-[2.2vw] overflow-hidden whitespace-nowrap rounded-xl border border-l-[0.5vw] border-l-primary bg-accent/50 px-[1.2vw] py-[0.9vh]">
+      <span className="text-[clamp(1.3rem,4vh,3.4rem)] font-black uppercase leading-none tracking-tight">{name}</span>
+      {overtime && <span className="text-[clamp(0.7rem,1.5vh,1.2rem)] font-semibold text-warning">hora extra até 19h</span>}
+      {t.totalGoal > 0 && (
+        <div className="ml-auto flex items-center gap-[2.6vw]">
+          <span className="flex items-baseline gap-[0.6vw]">
+            <span className={small}>meta do dia</span>
+            <span className={strong}>
+              <span className={TONE_TEXT[t.pctTone]}>{real}</span>
+              <span className="text-muted-foreground"> / {t.totalGoal}</span>
+            </span>
+            <span className={cn(strong, TONE_TEXT[t.pctTone])}>{t.pct}%</span>
+          </span>
+          {t.totalExpected > 0 && (
+            <span className="flex items-baseline gap-[0.6vw]">
+              <span className={small}>{t.pace >= 0 ? "adiantado" : "atrasado"}</span>
+              <span className={cn(strong, TONE_TEXT[t.paceTone])}>
+                {t.pace > 0 ? "+" : ""}
+                {t.pace}
+              </span>
+            </span>
+          )}
+          <span className="flex items-baseline gap-[0.6vw]">
+            {t.totalMissing === 0 ? (
+              <span className={cn(strong, "text-success")}>Batida ✓</span>
+            ) : t.sectorHoursLeft === 0 ? (
+              <>
+                <span className={small}>faltou</span>
+                <span className={cn(strong, "text-destructive")}>{t.totalMissing}</span>
+              </>
+            ) : (
+              <>
+                <span className={small}>precisa</span>
+                <span className={cn(strong, "text-primary")}>{Math.ceil(t.sectorPerHour)}/h</span>
+              </>
+            )}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

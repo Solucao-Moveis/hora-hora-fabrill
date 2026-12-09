@@ -10,13 +10,15 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
-import { Copy, ExternalLink, Trash2, Tv } from "lucide-react";
+import { ArrowUpDown, Copy, ExternalLink, Trash2, Tv } from "lucide-react";
 
 export const Route = createFileRoute("/_app/pcp/tv")({
   component: TvAdminPage,
 });
 
-type TvScreen = { id: string; area_id: string; name: string; token: string; active: boolean; created_at: string };
+type TvScreen = { id: string; area_id: string; area_id_2?: string | null; name: string; token: string; active: boolean; created_at: string };
+
+const NONE = "none";
 
 function generateToken(): string {
   const arr = new Uint8Array(18);
@@ -31,6 +33,7 @@ function tvUrl(token: string): string {
 function TvAdminPage() {
   const qc = useQueryClient();
   const [areaId, setAreaId] = useState("");
+  const [areaId2, setAreaId2] = useState(NONE);
   const [name, setName] = useState("");
 
   const areasQ = useQuery({ queryKey: ["areas"], queryFn: fetchAreas });
@@ -40,7 +43,7 @@ function TvAdminPage() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from("tv_screens")
-        .select("id, area_id, name, token, active, created_at")
+        .select("*")
         .order("created_at", { ascending: false });
       if (error) throw error;
       return data as TvScreen[];
@@ -51,13 +54,22 @@ function TvAdminPage() {
   const create = async () => {
     if (!areaId) return toast.error("Escolha o setor");
     const area = areas.find((a) => a.id === areaId);
-    const finalName = name.trim() || `TV ${area?.name ?? ""}`.trim();
+    const area2 = areaId2 !== NONE && areaId2 !== areaId ? areas.find((a) => a.id === areaId2) : undefined;
+    const finalName = name.trim() || `TV ${[area?.name, area2?.name].filter(Boolean).join(" + ")}`.trim();
     const { error } = await supabase
       .from("tv_screens")
-      .insert({ area_id: areaId, name: finalName, token: generateToken(), active: true });
+      .insert({ area_id: areaId, ...(area2 ? { area_id_2: area2.id } : {}), name: finalName, token: generateToken(), active: true });
     if (error) return toast.error(error.message);
     toast.success("TV criada. Copie o link e abra na TV.");
     setName("");
+    setAreaId2(NONE);
+    qc.invalidateQueries({ queryKey: ["tv-screens"] });
+  };
+
+  const changeSector = async (s: TvScreen, patch: { area_id?: string; area_id_2?: string | null }) => {
+    const { error } = await supabase.from("tv_screens").update(patch).eq("id", s.id);
+    if (error) return toast.error(error.message);
+    toast.success("Setores da TV atualizados. O link continua o mesmo.");
     qc.invalidateQueries({ queryKey: ["tv-screens"] });
   };
 
@@ -84,7 +96,7 @@ function TvAdminPage() {
       <div>
         <h1 className="text-2xl font-bold tracking-tight">TV do setor</h1>
         <p className="text-sm text-muted-foreground">
-          Gere um link para deixar o mapa de calor de um setor aberto numa TV. Abre sem login e atualiza sozinho a cada 5 segundos.
+          Gere um link para deixar o mapa de calor de um setor (ou de dois, um em cima do outro) aberto numa TV. Abre sem login e atualiza sozinho a cada 5 segundos.
         </p>
       </div>
 
@@ -102,6 +114,20 @@ function TvAdminPage() {
                 </SelectTrigger>
                 <SelectContent>
                   {areas.map((a) => (
+                    <SelectItem key={a.id} value={a.id}>{a.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs uppercase tracking-wide text-muted-foreground">Segundo setor (opcional)</Label>
+              <Select value={areaId2} onValueChange={setAreaId2}>
+                <SelectTrigger className="h-10 w-full sm:w-[220px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NONE}>Nenhum</SelectItem>
+                  {areas.filter((a) => a.id !== areaId).map((a) => (
                     <SelectItem key={a.id} value={a.id}>{a.name}</SelectItem>
                   ))}
                 </SelectContent>
@@ -136,6 +162,7 @@ function TvAdminPage() {
           )}
           {screens.map((s) => {
             const area = areasQ.data?.find((a) => a.id === s.area_id);
+            const area2 = areasQ.data?.find((a) => a.id === s.area_id_2);
             return (
               <div key={s.id} className="flex flex-wrap items-center gap-2 rounded-lg border bg-card px-3 py-2">
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-foreground">
@@ -144,13 +171,40 @@ function TvAdminPage() {
                 <div className="min-w-[180px] flex-1">
                   <div className="flex items-center gap-2">
                     <span className="text-sm font-medium">{s.name}</span>
-                    <Badge variant="outline">{area?.name ?? "setor removido"}</Badge>
+                    <Badge variant="outline">
+                      {area?.name ?? "setor removido"}
+                      {area2 ? ` + ${area2.name}` : ""}
+                    </Badge>
                     {s.active ? <Badge variant="secondary">Ativa</Badge> : <Badge variant="outline">Desativada</Badge>}
                   </div>
                   <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
                     {tvUrl("•".repeat(12))}
                   </div>
                 </div>
+                <Select
+                  value={s.area_id_2 ?? NONE}
+                  onValueChange={(v) => changeSector(s, { area_id_2: v === NONE ? null : v })}
+                >
+                  <SelectTrigger className="h-8 w-[170px] text-xs" aria-label="Segundo setor">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={NONE}>Sem 2º setor</SelectItem>
+                    {areas.filter((a) => a.id !== s.area_id).map((a) => (
+                      <SelectItem key={a.id} value={a.id}>2º: {a.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {area2 && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    title="Trocar qual setor fica em cima"
+                    onClick={() => changeSector(s, { area_id: area2.id, area_id_2: s.area_id })}
+                  >
+                    <ArrowUpDown className="h-4 w-4" />
+                  </Button>
+                )}
                 <Button variant="outline" size="sm" onClick={() => copy(s)}>
                   <Copy className="mr-1 h-4 w-4" /> Copiar link
                 </Button>

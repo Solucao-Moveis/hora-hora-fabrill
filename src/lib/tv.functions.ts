@@ -10,7 +10,7 @@ const inputSchema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
 });
 
-/** Dados de uma TV: só o setor vinculado ao token, só o dia pedido. */
+/** Dados de uma TV: só o(s) setor(es) vinculado(s) ao token, só o dia pedido. */
 export const fetchTvScreen = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) => inputSchema.parse(input))
   .handler(async ({ data }) => {
@@ -18,7 +18,8 @@ export const fetchTvScreen = createServerFn({ method: "POST" })
 
     const { data: tv, error: tvErr } = await supabaseAdmin
       .from("tv_screens")
-      .select("id, name, active, area_id")
+      // "*" de propósito: funciona com ou sem a coluna area_id_2 no banco
+      .select("*")
       .eq("token", token)
       .maybeSingle();
     if (tvErr) throw new Error(tvErr.message);
@@ -26,15 +27,21 @@ export const fetchTvScreen = createServerFn({ method: "POST" })
       throw new Error("Esta TV foi desativada ou o link é inválido.");
     }
 
-    const [areaR, machinesR] = await Promise.all([
-      supabaseAdmin.from("areas").select("id, name").eq("id", tv.area_id).maybeSingle(),
+    // TV de dois setores: o principal fica em cima, o segundo embaixo
+    const area2 = (tv as { area_id_2?: string | null }).area_id_2;
+    const areaIds = area2 && area2 !== tv.area_id ? [tv.area_id, area2] : [tv.area_id];
+
+    const [areasR, machinesR] = await Promise.all([
+      supabaseAdmin.from("areas").select("id, name").in("id", areaIds),
       supabaseAdmin
         .from("machines")
         .select("*")
-        .eq("area_id", tv.area_id)
+        .in("area_id", areaIds)
         .order("sort_order"),
     ]);
-    if (areaR.error) throw new Error(areaR.error.message);
+    if (areasR.error) throw new Error(areasR.error.message);
+    const sectors = areaIds.map((id) => ({ id, name: areasR.data?.find((a) => a.id === id)?.name ?? "" }));
+    const areaName = sectors.map((s) => s.name).join(" + ");
     if (machinesR.error) throw new Error(machinesR.error.message);
 
     const machines = (machinesR.data ?? []).map((m) => ({
@@ -47,7 +54,7 @@ export const fetchTvScreen = createServerFn({ method: "POST" })
     const ids = machines.map((m) => m.id);
     const codiIds = machines.map((m) => m.codi_maquina_id).filter((x): x is number => x != null);
     if (!ids.length) {
-      return { build: __BUILD_ID__, tvName: tv.name, areaName: areaR.data?.name ?? "", machines, goals: [], entries: [], operators: [], overtime: false, status: [], contagem: await lerContagemStatus([]) };
+      return { build: __BUILD_ID__, tvName: tv.name, sectors, areaName, machines, goals: [], entries: [], operators: [], overtime: false, status: [], contagem: await lerContagemStatus([]) };
     }
 
     const [goalsR, entriesR, operatorsR, overtimeR] = await Promise.all([
@@ -71,7 +78,8 @@ export const fetchTvScreen = createServerFn({ method: "POST" })
       contagem,
       build: __BUILD_ID__,
       tvName: tv.name,
-      areaName: areaR.data?.name ?? "",
+      sectors,
+      areaName,
       machines,
       goals: goalsR.data ?? [],
       entries: entriesR.data ?? [],
