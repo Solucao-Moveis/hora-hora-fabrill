@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/auth-context";
 import {
@@ -27,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { Lock, Save, Plus, Trash2, CheckCircle2, XCircle, AlertCircle } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { agruparPorSubsetor } from "@/lib/subsetores";
 
 export const Route = createFileRoute("/_app/pcp/metas")({
   component: MetasPage,
@@ -138,7 +139,22 @@ function MetasPage() {
                 <Badge variant="secondary">Total: {areaTotal}</Badge>
               </CardHeader>
               <CardContent className="grid grid-cols-1 gap-3 pt-4 sm:grid-cols-2 lg:grid-cols-3">
-                {areaMachines.map((m) => {
+                {agruparPorSubsetor(areaMachines).map((grupo) => (
+                <Fragment key={grupo.subsetor ?? "geral"}>
+                {grupo.subsetor && (
+                  <div className="col-span-full flex items-center justify-between border-b pb-1 pt-2">
+                    <h3 className="text-sm font-semibold">{grupo.subsetor}</h3>
+                    <Badge variant="outline">
+                      Total:{" "}
+                      {grupo.machines.reduce(
+                        (s, m) =>
+                          s + (pending[m.id] ?? goalsQ.data?.find((x) => x.machine_id === m.id)?.goal ?? 0),
+                        0,
+                      )}
+                    </Badge>
+                  </div>
+                )}
+                {grupo.machines.map((m) => {
                   const g = goalsQ.data?.find((x) => x.machine_id === m.id);
                   const hasSavedGoal = !!g && g.goal > 0;
                   const locked = hasSavedGoal && !isAdmin;
@@ -155,6 +171,8 @@ function MetasPage() {
                     />
                   );
                 })}
+                </Fragment>
+                ))}
                 <div className="col-span-full flex justify-end pt-2">
                   <Button
                     size="sm"

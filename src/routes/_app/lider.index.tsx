@@ -47,6 +47,7 @@ import { CollaboratorMultiSelect } from "@/components/app/CollaboratorMultiSelec
 import { ContagemAviso } from "@/components/app/ContagemAviso";
 import { fetchContagemStatus } from "@/lib/contagem.functions";
 import type { AreaRef } from "@/lib/auth-context";
+import { agruparPorSubsetor, filtroEmUso } from "@/lib/subsetores";
 
 export const Route = createFileRoute("/_app/lider/")({
   component: LiderPage,
@@ -55,6 +56,8 @@ export const Route = createFileRoute("/_app/lider/")({
 function LiderPage() {
   const { user, areas, isLider } = useAuth();
   const [date, setDate] = useState(todayIso());
+  // Subsetores em que o líder pediu pra ver também as operações sem meta
+  const [mostrarSemMeta, setMostrarSemMeta] = useState<Record<string, boolean>>({});
   const qc = useQueryClient();
   const areaIds = useMemo(() => areas.map((a) => a.id), [areas]);
 
@@ -175,13 +178,39 @@ function LiderPage() {
           return (
             <div key={area.id} className="space-y-3">
               <h2 className="text-lg font-semibold">{area.name}</h2>
+              {agruparPorSubsetor(areaMachines).map((grupo) => {
+              const chave = `${area.id}|${grupo.subsetor ?? ""}`;
+              const emUso = grupo.machines.filter(filtroEmUso(goalsQ.data ?? [], entriesQ.data ?? []));
+              const semMeta = grupo.machines.length - emUso.length;
+              const visiveis = mostrarSemMeta[chave] ? grupo.machines : emUso;
+              return (
+              <div key={chave} className="space-y-3">
+              {grupo.subsetor && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-1">
+                  <h3 className="text-base font-semibold text-primary">{grupo.subsetor}</h3>
+                  {semMeta > 0 && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setMostrarSemMeta((p) => ({ ...p, [chave]: !p[chave] }))}
+                    >
+                      {mostrarSemMeta[chave] ? "Ocultar operações sem meta" : `Mostrar operações sem meta (${semMeta})`}
+                    </Button>
+                  )}
+                </div>
+              )}
+              {grupo.subsetor && visiveis.length === 0 && (
+                <p className="text-sm text-muted-foreground">Nenhuma operação com meta neste dia.</p>
+              )}
               <div className="grid gap-4">
-                {areaMachines.map((m) => {
+                {visiveis.map((m) => {
                   const myOps = (operatorsQ.data ?? [])
                     .filter((o) => o.machine_id === m.id)
                     .map((o) => (o.operator_name ?? "").trim())
                     .filter((n) => n.length > 0);
-                  const takenByOther = (operatorsQ.data ?? [])
+                  // Com subsetor, cada cartão é uma operação: a mesma pessoa pode fazer várias
+                  const takenByOther = (m.subsetor ? [] : (operatorsQ.data ?? []))
                     .filter((o) => o.machine_id !== m.id)
                     .map((o) => (o.operator_name ?? "").trim())
                     .filter((n) => n.length > 0 && !myOps.includes(n));
@@ -212,6 +241,9 @@ function LiderPage() {
                   );
                 })}
               </div>
+              </div>
+              );
+              })}
             </div>
           );
         })}

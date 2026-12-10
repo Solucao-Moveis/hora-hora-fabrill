@@ -20,6 +20,8 @@ export type Machine = {
   sort_order: number;
   /** Máquina no CODI (contagem automática / status). */
   codi_maquina_id?: number | null;
+  /** Subsetor dentro da área (ex.: Marcenaria → "Tampo Professor"). Ver lib/subsetores.ts. */
+  subsetor?: string | null;
 };
 export type Goal = { id: string; machine_id: string; goal_date: string; goal: number };
 export type Operator = { id: string; machine_id: string; log_date: string; operator_name: string };

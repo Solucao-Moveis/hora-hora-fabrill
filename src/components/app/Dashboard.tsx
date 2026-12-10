@@ -38,6 +38,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/auth-context";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { agruparPorSubsetor, contarMaquinas, filtroEmUso } from "@/lib/subsetores";
 import { useIsMobile } from "@/hooks/use-mobile";
 import {
   BarChart,
@@ -83,7 +84,7 @@ async function loadImageDataUrl(url: string): Promise<{ dataUrl: string; w: numb
 async function exportReportPdf({
   date,
   areas,
-  machines,
+  machines: todasMaquinas,
   goals,
   entries,
   operators,
@@ -101,6 +102,7 @@ async function exportReportPdf({
   overtime: boolean;
   leadersByArea: Record<string, string[]>;
 }) {
+  const machines = todasMaquinas.filter(filtroEmUso(goals, entries));
   const slots = getApontamentoSlots(date);
   const goalSlots = getGoalTimeSlots(overtime, date);
   const baseSlotsCount = getBaseGoalSlots(date, overtime).length || 1;
@@ -144,7 +146,7 @@ async function exportReportPdf({
     margin: { left: margin, right: margin },
     head: [["Máquinas", "Meta total", "Realizado", "% Meta", "Desvio"]],
     body: [[
-      String(machines.length),
+      String(contarMaquinas(todasMaquinas)),
       String(totalMeta),
       String(totalReal),
       totalMeta > 0 ? `${totalPct}%` : "—",
@@ -209,7 +211,7 @@ async function exportReportPdf({
         return e ? String(e.quantity) : "—";
       });
       heatBody.push([
-        area.name,
+        m.subsetor ? `${area.name}: ${m.subsetor}` : area.name,
         leaderLabel,
         m.name,
         operator,
@@ -274,14 +276,16 @@ async function exportReportPdf({
   // % por área
   const areaRows: (string | number)[][] = [];
   for (const area of areas) {
-    const ms = machines.filter((m) => m.area_id === area.id);
-    const ids = ms.map((m) => m.id);
-    const g = goals
-      .filter((x) => ids.includes(x.machine_id))
-      .reduce((s, x) => s + effectiveDayGoal(x.goal, overtime, date), 0);
-    const r = entries.filter((x) => ids.includes(x.machine_id)).reduce((s, x) => s + x.quantity, 0);
-    const pct = g > 0 ? Math.round((r / g) * 100) : 0;
-    if (g > 0) areaRows.push([area.name, g, r, `${pct}%`]);
+    for (const grupo of agruparPorSubsetor(machines.filter((m) => m.area_id === area.id))) {
+      const ids = grupo.machines.map((m) => m.id);
+      const g = goals
+        .filter((x) => ids.includes(x.machine_id))
+        .reduce((s, x) => s + effectiveDayGoal(x.goal, overtime, date), 0);
+      const r = entries.filter((x) => ids.includes(x.machine_id)).reduce((s, x) => s + x.quantity, 0);
+      const pct = g > 0 ? Math.round((r / g) * 100) : 0;
+      const nome = grupo.subsetor ? `${area.name}: ${grupo.subsetor}` : area.name;
+      if (g > 0) areaRows.push([nome, g, r, `${pct}%`]);
+    }
   }
   if (areaRows.length) {
     if (cursorY > doc.internal.pageSize.getHeight() - 120) {
@@ -518,7 +522,9 @@ export function Dashboard({ restrictAreaIds }: Props) {
   const baseSlotsCount = baseSlots.length || 1;
 
   // BAR DATA: meta vs realizado por máquina
-  const barData = filteredMachines.map((m) => {
+  // (operação de subsetor sem meta nem lançamento no dia não entra nos gráficos nem no mapa de calor)
+  const maquinasEmUso = filteredMachines.filter(filtroEmUso(goals, entries));
+  const barData = maquinasEmUso.map((m) => {
     const goal = effectiveDayGoal(
       goals.find((g) => g.machine_id === m.id)?.goal ?? 0,
       overtime,
@@ -557,15 +563,19 @@ export function Dashboard({ restrictAreaIds }: Props) {
 
   // PIE: % cumprimento por área
   const pieData = visibleAreas
-    .map((area) => {
-      const ms = allMachines.filter((m) => m.area_id === area.id);
-      const ids = ms.map((m) => m.id);
+    .flatMap((area) =>
+      agruparPorSubsetor(allMachines.filter((m) => m.area_id === area.id)).map((grupo) => ({
+        nome: grupo.subsetor ? `${area.name}: ${grupo.subsetor}` : area.name,
+        ids: grupo.machines.map((m) => m.id),
+      })),
+    )
+    .map(({ nome, ids }) => {
       const g = goals
         .filter((x) => ids.includes(x.machine_id))
         .reduce((s, x) => s + effectiveDayGoal(x.goal, overtime, date), 0);
       const r = entries.filter((x) => ids.includes(x.machine_id)).reduce((s, x) => s + x.quantity, 0);
       const pct = g > 0 ? Math.round((r / g) * 100) : 0;
-      return { name: area.name, value: pct, realizado: r, meta: g };
+      return { name: nome, value: pct, realizado: r, meta: g };
     })
     .filter((d) => d.meta > 0);
 
@@ -727,7 +737,7 @@ export function Dashboard({ restrictAreaIds }: Props) {
         </CardHeader>
         <CardContent>
           <Heatmap
-            machines={filteredMachines}
+            machines={maquinasEmUso}
             areas={visibleAreas}
             entries={entries}
             goals={goals}
@@ -1064,7 +1074,7 @@ function KpiRow({
   const desvio = totalReal - totalMeta;
   return (
     <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-      <Kpi label="Máquinas" value={String(machines.length)} />
+      <Kpi label="Máquinas" value={String(contarMaquinas(machines))} />
       <Kpi label="Meta total" value={String(totalMeta)} />
       <Kpi label="Realizado" value={String(totalReal)} />
       <Kpi
@@ -1169,7 +1179,24 @@ function Heatmap({
                     {area.name}
                   </td>
                 </tr>
-                {ams.map((m) => {
+                {agruparPorSubsetor(ams).map((grupo) => (
+                <Fragment key={grupo.subsetor ?? "geral"}>
+                {grupo.subsetor && (() => {
+                  const ids = grupo.machines.map((m) => m.id);
+                  const meta = goals.filter((g) => ids.includes(g.machine_id)).reduce((s, g) => s + effectiveDayGoal(g.goal, overtime, date), 0);
+                  const real = entries.filter((x) => ids.includes(x.machine_id)).reduce((s, x) => s + x.quantity, 0);
+                  return (
+                    <tr>
+                      <td colSpan={slots.length + 6} className="border-t bg-muted/40 px-2 py-1 text-[11px] font-semibold">
+                        {grupo.subsetor}
+                        <span className="ml-2 font-normal text-muted-foreground">
+                          Meta {meta} · Realizado {real}{meta > 0 ? ` · ${Math.round((real / meta) * 100)}%` : ""}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })()}
+                {grupo.machines.map((m) => {
                   const baseGoal = goals.find((g) => g.machine_id === m.id)?.goal ?? 0;
                   const goal = effectiveDayGoal(baseGoal, overtime, date);
                   const expectedPerHour = baseGoal / baseSlotsCount;
@@ -1266,6 +1293,8 @@ function Heatmap({
                     </tr>
                   );
                 })}
+                </Fragment>
+                ))}
               </Fragment>
             );
           })}

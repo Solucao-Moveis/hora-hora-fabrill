@@ -9,6 +9,7 @@ import { DatePicker } from "@/components/app/DatePicker";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Fragment } from "react";
 import { cn } from "@/lib/utils";
+import { agruparPorSubsetor, contarMaquinas, filtroEmUso } from "@/lib/subsetores";
 import { Factory, Eye } from "lucide-react";
 
 export const Route = createFileRoute("/view/$token")({
@@ -100,7 +101,7 @@ function ViewerPage() {
         </div>
 
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <KpiCard label="Máquinas" value={String(filteredMachines.length)} />
+          <KpiCard label="Máquinas" value={String(contarMaquinas(filteredMachines))} />
           <KpiCard label="Meta total" value={String(totalMeta)} />
           <KpiCard label="Realizado" value={String(totalReal)} />
           <KpiCard label="% Meta" value={`${pct}%`} tone={pct >= 100 ? "success" : pct >= 70 ? "warning" : "destructive"} />
@@ -112,7 +113,7 @@ function ViewerPage() {
           </CardHeader>
           <CardContent>
             <HeatmapView
-              machines={filteredMachines}
+              machines={filteredMachines.filter(filtroEmUso(data.goals, data.entries))}
               areas={visibleAreas}
               entries={data.entries}
               goals={data.goals}
@@ -147,7 +148,7 @@ function KpiCard({ label, value, tone }: { label: string; value: string; tone?: 
   );
 }
 
-type Machine = { id: string; area_id: string; name: string };
+type Machine = { id: string; area_id: string; name: string; subsetor?: string | null };
 type Area = { id: string; name: string };
 
 function HeatmapView({
@@ -206,7 +207,16 @@ function HeatmapView({
                     {area.name}
                   </td>
                 </tr>
-                {ams.map((m) => {
+                {agruparPorSubsetor(ams).map((grupo) => (
+                <Fragment key={grupo.subsetor ?? "geral"}>
+                {grupo.subsetor && (
+                  <tr>
+                    <td colSpan={slots.length + 6} className="border-t bg-muted/40 px-2 py-1 text-[11px] font-semibold">
+                      {grupo.subsetor}
+                    </td>
+                  </tr>
+                )}
+                {grupo.machines.map((m) => {
                   const baseGoal = goals.find((g) => g.machine_id === m.id)?.goal ?? 0;
                   const goal = effectiveDayGoal(baseGoal, overtime, date);
                   const expectedPerHour = baseGoal / baseSlotsCount;
@@ -276,6 +286,8 @@ function HeatmapView({
                     </tr>
                   );
                 })}
+                </Fragment>
+                ))}
               </Fragment>
             );
           })}
