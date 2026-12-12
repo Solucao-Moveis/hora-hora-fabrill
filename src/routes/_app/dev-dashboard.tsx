@@ -19,6 +19,7 @@ import {
   fetchMachines,
   fetchGoalsRangeAll,
   fetchEntriesRangeAll,
+  fetchProducaoDiaAll,
   fetchOvertimeRange,
   fetchAreaDayPeopleRange,
   fetchAreaDayItemsRange,
@@ -40,6 +41,7 @@ import {
   type Periodo,
 } from "@/lib/produtividade";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import type { Area } from "@/lib/queries";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 
@@ -52,6 +54,9 @@ const PERIODOS: { id: Periodo; label: string }[] = [
   { id: "semana_passada", label: "Semana passada" },
   { id: "mes", label: "Este mês" },
 ];
+
+/** Valor do seletor de setor para a comparação de todos. */
+const TODOS = "__todos__";
 
 /** Histórico usado na previsão de pessoas. */
 const DIAS_HISTORICO = 60;
@@ -90,32 +95,42 @@ function DevDashboardPage() {
     return prod;
   }, [areasQ.data, fullAccess, isLider, minhasAreas]);
 
-  const areaId =
-    areaEscolhida && areas.some((a) => a.id === areaEscolhida)
+  // "todos" = comparação lado a lado de todos os setores
+  const todosSetores = areaEscolhida === TODOS && areas.length > 1;
+  const areaId = todosSetores
+    ? null
+    : areaEscolhida && areas.some((a) => a.id === areaEscolhida)
       ? areaEscolhida
       : (areas.find((a) => a.name.toLowerCase() === "montagem") ?? areas[0])?.id ?? null;
   const area = areas.find((a) => a.id === areaId);
+  const areaIds = useMemo(() => (todosSetores ? areas.map((a) => a.id) : areaId ? [areaId] : []), [todosSetores, areas, areaId]);
 
   const machinesQ = useQuery({
-    queryKey: ["machines", "area", areaId],
-    queryFn: () => fetchMachines([areaId!]),
-    enabled: !!areaId,
+    queryKey: ["machines", "areas", areaIds],
+    queryFn: () => fetchMachines(areaIds),
+    enabled: areaIds.length > 0,
   });
   const machineIds = useMemo(() => (machinesQ.data ?? []).map((m) => m.id), [machinesQ.data]);
 
   const dadosQ = useQuery({
-    queryKey: ["dev-dashboard", areaId, histFrom, to, machineIds],
-    enabled: !!areaId && machinesQ.isSuccess,
+    queryKey: ["dev-dashboard", areaIds, histFrom, from, to, machineIds],
+    enabled: areaIds.length > 0 && machinesQ.isSuccess,
     queryFn: async () => {
-      const [goals, entries, overtimeDays, people, items, catalogo] = await Promise.all([
+      const [goals, porDia, overtimeDays, people] = await Promise.all([
         fetchGoalsRangeAll(histFrom, to, machineIds),
-        fetchEntriesRangeAll(histFrom, to, machineIds),
+        fetchProducaoDiaAll(histFrom, to, machineIds),
         fetchOvertimeRange(histFrom, to),
         fetchAreaDayPeopleRange(histFrom, to),
-        fetchAreaDayItemsRange(histFrom, to),
-        fetchItems(),
       ]);
-      return { goals, entries, overtimeDays, people, items, catalogo };
+      // Hora a hora só para os itens de um setor, e só no período escolhido
+      const [entries, items, catalogo] = todosSetores
+        ? [[], [], []]
+        : await Promise.all([
+            fetchEntriesRangeAll(from, to, machineIds),
+            fetchAreaDayItemsRange(from, to),
+            fetchItems(),
+          ]);
+      return { goals, porDia, overtimeDays, people, entries, items, catalogo };
     },
   });
 
@@ -123,21 +138,22 @@ function DevDashboardPage() {
   const estacaoId = estacoes.some((m) => m.id === estacao) ? estacao : null;
   const estacaoNome = estacoes.find((m) => m.id === estacaoId)?.name;
 
+  const temDado = (d: DiaProd) => d.meta > 0 || d.produzido !== 0;
+
   const calc = useMemo(() => {
-    if (!dadosQ.data || !machinesQ.data || !areaId) return null;
-    const { goals, entries, overtimeDays, people, items, catalogo } = dadosQ.data;
+    if (todosSetores || !dadosQ.data || !machinesQ.data || !areaId) return null;
+    const { goals, porDia, overtimeDays, people, entries, items, catalogo } = dadosQ.data;
     const todas = machinesQ.data;
     const machines = estacaoId ? todas.filter((m) => m.id === estacaoId) : todas;
     const base = {
       machines,
       goals,
-      entries,
+      entries: porDia,
       overtimeDays,
       people: people.filter((p) => p.area_id === areaId),
       items: items.filter((i) => i.area_id === areaId),
       itemNames: new Map(catalogo.map((c) => [c.id, c.description ? `${c.code} · ${c.description}` : c.code])),
     };
-    const temDado = (d: DiaProd) => d.meta > 0 || d.produzido !== 0;
     const dias = calcularDias({ ...base, days: listDays(from, to) }).filter(temDado);
     // hoje ainda não acabou: fica fora do histórico e das contas do período
     const historico = calcularDias({ ...base, days: listDays(histFrom, to) }).filter((d) => temDado(d) && d.day !== hoje);
@@ -145,10 +161,29 @@ function DevDashboardPage() {
     return {
       dias,
       resumo,
-      itens: calcularItens({ ...base, days: listDays(from, to) }),
+      itens: calcularItens({ ...base, entries, days: listDays(from, to) }),
       previsao: prever(historico, resumo.mediaMeta),
     };
-  }, [dadosQ.data, machinesQ.data, areaId, estacaoId, from, to, histFrom, hoje]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [todosSetores, dadosQ.data, machinesQ.data, areaId, estacaoId, from, to, histFrom, hoje]);
+
+  const setores = useMemo(() => {
+    if (!todosSetores || !dadosQ.data || !machinesQ.data) return null;
+    const { goals, porDia, overtimeDays, people } = dadosQ.data;
+    return areas.map((a) => {
+      const dias = calcularDias({
+        days: listDays(from, to),
+        machines: machinesQ.data.filter((m) => m.area_id === a.id),
+        goals,
+        entries: porDia,
+        overtimeDays,
+        people: people.filter((p) => p.area_id === a.id),
+        items: [],
+      }).filter(temDado);
+      return { area: a, resumo: resumir(dias, hoje) };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [todosSetores, dadosQ.data, machinesQ.data, areas, from, to, hoje]);
 
   return (
     <div className="space-y-5">
@@ -166,13 +201,13 @@ function DevDashboardPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Produtividade</h1>
           <p className="text-sm text-muted-foreground">
-            {area?.name ?? "—"}
+            {todosSetores ? "Todos os setores" : area?.name ?? "—"}
             {estacaoNome ? ` · ${estacaoNome}` : ""} · {fmtDia(from)} a {fmtDia(to)}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Select
-            value={areaId ?? undefined}
+            value={todosSetores ? TODOS : areaId ?? undefined}
             onValueChange={(v) => {
               setAreaEscolhida(v);
               setEstacao("todas");
@@ -182,6 +217,7 @@ function DevDashboardPage() {
               <SelectValue placeholder="Setor" />
             </SelectTrigger>
             <SelectContent>
+              {areas.length > 1 && <SelectItem value={TODOS}>Todos os setores</SelectItem>}
               {areas.map((a) => (
                 <SelectItem key={a.id} value={a.id}>
                   {a.name}
@@ -259,6 +295,14 @@ function DevDashboardPage() {
             Não foi possível carregar os dados: {(dadosQ.error as { message?: string })?.message ?? "erro"}
           </CardContent>
         </Card>
+      ) : todosSetores ? (
+        setores ? (
+          <TabelaSetores setores={setores} onAbrir={(id) => setAreaEscolhida(id)} />
+        ) : (
+          <Card>
+            <CardContent className="py-10 text-center text-sm text-muted-foreground">Carregando…</CardContent>
+          </Card>
+        )
       ) : !calc ? (
         <Card>
           <CardContent className="py-10 text-center text-sm text-muted-foreground">Carregando…</CardContent>
@@ -620,5 +664,92 @@ function GraficoDias({ dias, hoje }: { dias: DiaProd[]; hoje: string }) {
         </ComposedChart>
       </ResponsiveContainer>
     </div>
+  );
+}
+
+function TabelaSetores({
+  setores,
+  onAbrir,
+}: {
+  setores: { area: Area; resumo: ReturnType<typeof resumir> }[];
+  onAbrir: (areaId: string) => void;
+}) {
+  const algumAndamento = setores.some((s) => s.resumo.emAndamento);
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="text-base">Todos os setores</CardTitle>
+        <p className="text-xs text-muted-foreground">
+          Um setor por linha. Os setores não são somados: a mesma peça passa por vários setores e cada um conta numa
+          unidade. Clique num setor para abrir o detalhe.
+          {algumAndamento && " O dia de hoje está em andamento e não entra na conta."}
+        </p>
+      </CardHeader>
+      <CardContent className="overflow-x-auto">
+        <table className="w-full min-w-[760px] text-sm">
+          <thead>
+            <tr className="border-b text-xs uppercase tracking-wide text-muted-foreground">
+              <th className="py-2 text-left font-medium">Setor</th>
+              <th className="py-2 text-right font-medium">Produzido</th>
+              <th className="py-2 text-right font-medium">Meta</th>
+              <th className="py-2 text-right font-medium">% da meta</th>
+              <th className="py-2 text-right font-medium">Meta batida</th>
+              <th className="py-2 text-right font-medium">Pessoas</th>
+              <th className="py-2 text-right font-medium">Peças/pessoa/h</th>
+              <th className="py-2 pl-4 text-left font-medium">Situação</th>
+            </tr>
+          </thead>
+          <tbody>
+            {setores.map(({ area, resumo }) => {
+              const pct = resumo.metaTotal > 0 ? resumo.produzido / resumo.metaTotal : null;
+              const real = resumo.realidade;
+              return (
+                <tr
+                  key={area.id}
+                  onClick={() => onAbrir(area.id)}
+                  className="cursor-pointer border-b transition-colors last:border-0 hover:bg-muted/40"
+                >
+                  <td className="py-2.5 font-semibold">{area.name}</td>
+                  <td className="py-2.5 text-right tabular-nums">{fmtInt(resumo.produzido)}</td>
+                  <td className="py-2.5 text-right tabular-nums text-muted-foreground">
+                    {resumo.metaTotal > 0 ? fmtInt(resumo.metaTotal) : "—"}
+                  </td>
+                  <td
+                    className={cn(
+                      "py-2.5 text-right font-semibold tabular-nums",
+                      pct === null ? "text-muted-foreground" : pct >= 1 ? "text-success" : pct < 0.8 ? "text-destructive" : "",
+                    )}
+                  >
+                    {pct === null ? "—" : `${Math.round(pct * 100)}%`}
+                  </td>
+                  <td className="py-2.5 text-right tabular-nums">
+                    {resumo.diasComMeta ? `${resumo.diasBatidos} de ${resumo.diasComMeta}` : "—"}
+                  </td>
+                  <td className="py-2.5 text-right tabular-nums">
+                    {resumo.mediaPessoas !== null ? fmtDec(resumo.mediaPessoas) : <span className="text-muted-foreground">—</span>}
+                  </td>
+                  <td className="py-2.5 text-right tabular-nums">
+                    {resumo.ppph !== null ? fmtDec(resumo.ppph) : <span className="text-muted-foreground">—</span>}
+                  </td>
+                  <td className="py-2.5 pl-4">
+                    {real?.fora ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-warning/15 px-2 py-0.5 text-xs font-medium text-warning-foreground">
+                        <AlertTriangle className="h-3 w-3" /> Meta fora da realidade
+                      </span>
+                    ) : real ? (
+                      <span className="inline-flex items-center gap-1 text-xs text-success">
+                        <CheckCircle2 className="h-3 w-3" /> ok
+                      </span>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">poucos dias</span>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </CardContent>
+    </Card>
   );
 }

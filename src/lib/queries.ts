@@ -600,6 +600,33 @@ export async function fetchEntriesRangeAll(from: string, to: string, machineIds:
   );
 }
 
+/**
+ * Produção somada por máquina e dia (view fabrill.v_producao_dia), todas as páginas.
+ * Volta no formato de Entry (hour_slot 0) para usar nas mesmas contas.
+ */
+export async function fetchProducaoDiaAll(from: string, to: string, machineIds: string[]): Promise<Entry[]> {
+  if (!machineIds.length) return [];
+  const rows = await fetchAllPages<{ machine_id: string; entry_date: string; quantity: number }>((a, b) =>
+    supabase
+      .from("v_producao_dia")
+      .select("machine_id, entry_date, quantity")
+      .gte("entry_date", from)
+      .lte("entry_date", to)
+      .in("machine_id", machineIds)
+      .order("entry_date")
+      .order("machine_id")
+      .range(a, b),
+  );
+  return rows.map((r) => ({
+    id: `${r.machine_id}|${r.entry_date}`,
+    machine_id: r.machine_id,
+    entry_date: r.entry_date,
+    hour_slot: 0,
+    quantity: r.quantity,
+    observation: null,
+  }));
+}
+
 /** Metas do período, todas as páginas. */
 export async function fetchGoalsRangeAll(from: string, to: string, machineIds: string[]): Promise<Goal[]> {
   if (!machineIds.length) return [];

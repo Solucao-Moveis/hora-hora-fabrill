@@ -634,7 +634,14 @@ export type Database = {
       }
     }
     Views: {
-      [_ in never]: never
+      v_producao_dia: {
+        Row: {
+          entry_date: string
+          machine_id: string
+          quantity: number
+        }
+        Relationships: []
+      }
     }
     Functions: {
       has_role: {
