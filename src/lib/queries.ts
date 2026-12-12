@@ -404,24 +404,38 @@ export async function fetchLeadersByArea(): Promise<Record<string, string[]>> {
 }
 // ──────────────────────────────────────────────────────────
 // Pessoas (QTD CLB) e itens por setor/dia, informados pelo PCP nas Metas.
-// Tabelas: fabrill.area_day_people e fabrill.area_day_items
+// Tabelas: fabrill.area_day_people, fabrill.plano_itens e fabrill.item_corridas
 // (erp/migracao/fabrill_setor_pessoas_itens.sql).
 // ──────────────────────────────────────────────────────────
 
 /** machine_id vazio = setor todo; preenchido = estação (setores com por_posto). */
 export type AreaDayPeople = { id: string; area_id: string; day: string; machine_id: string | null; people: number };
-/** start_slot/end_slot = índices de time-slots.ts (0 = 08h ... 10 = 19h), inclusivos. */
-export type AreaDayItem = {
+/** Plano do PCP: quais itens e quanto no dia (machine_id só em setor por estação). */
+export type PlanoItem = {
   id: string;
   area_id: string;
-  day: string;
-  item_id: string | null;
-  /** vazio = setor todo; preenchido = só essa estação. */
   machine_id: string | null;
-  start_slot: number;
-  end_slot: number;
+  day: string;
+  item_id: string;
+  quantidade: number;
 };
-export type AreaDayItemInput = { item_id: string; start_slot: number; end_slot: number };
+export type PlanoItemInput = { item_id: string; quantidade: number };
+
+/**
+ * Item iniciado pelo líder numa máquina. start_slot/end_slot = índices de time-slots.ts
+ * (0 = 08h ... 10 = 19h). end_slot vazio = rodando. qtd_ultima_hora = peças deste item
+ * na hora em que acabou, quando outro item começou na mesma hora.
+ */
+export type Corrida = {
+  id: string;
+  machine_id: string;
+  day: string;
+  item_id: string;
+  start_slot: number;
+  end_slot: number | null;
+  qtd_ultima_hora: number | null;
+  fora_do_plano: boolean;
+};
 
 /** Item do cadastro (fabrill.items). code_key = chave sem duplicata (ver itemKey). */
 export type Item = { id: string; code: string; description: string | null; code_key: string };
@@ -487,13 +501,14 @@ export async function mergeItems(de: string, para: string): Promise<number> {
   return (data as number) ?? 0;
 }
 
-/** Quantas vezes cada item já foi usado nas Metas. */
+/** Quantas vezes cada item já foi usado (no plano do PCP e iniciado pelo líder). */
 export async function fetchItemUsage(): Promise<Map<string, number>> {
-  const rows = await fetchAllPages<{ item_id: string | null }>((a, b) =>
-    supabase.from("area_day_items").select("item_id").order("id").range(a, b),
-  );
+  const [plano, corridas] = await Promise.all([
+    fetchAllPages<{ item_id: string }>((a, b) => supabase.from("plano_itens").select("item_id").order("id").range(a, b)),
+    fetchAllPages<{ item_id: string }>((a, b) => supabase.from("item_corridas").select("item_id").order("id").range(a, b)),
+  ]);
   const m = new Map<string, number>();
-  for (const r of rows) if (r.item_id) m.set(r.item_id, (m.get(r.item_id) ?? 0) + 1);
+  for (const r of [...plano, ...corridas]) m.set(r.item_id, (m.get(r.item_id) ?? 0) + 1);
   return m;
 }
 
@@ -526,18 +541,31 @@ export async function fetchAreaDayPeopleRange(from: string, to: string): Promise
   );
 }
 
-export async function fetchAreaDayItemsRange(from: string, to: string): Promise<AreaDayItem[]> {
-  return fetchAllPages<AreaDayItem>((a, b) =>
+export async function fetchPlanoRange(from: string, to: string): Promise<PlanoItem[]> {
+  return fetchAllPages<PlanoItem>((a, b) =>
     supabase
-      .from("area_day_items")
-      .select("id, area_id, day, item_id, machine_id, start_slot, end_slot")
+      .from("plano_itens")
+      .select("id, area_id, machine_id, day, item_id, quantidade")
       .gte("day", from)
       .lte("day", to)
       .order("day")
-      .order("start_slot")
+      .order("created_at")
       .order("id")
       .range(a, b),
   );
+}
+
+export async function fetchCorridasRange(from: string, to: string, machineIds?: string[]): Promise<Corrida[]> {
+  if (machineIds && !machineIds.length) return [];
+  return fetchAllPages<Corrida>((a, b) => {
+    let q = supabase
+      .from("item_corridas")
+      .select("id, machine_id, day, item_id, start_slot, end_slot, qtd_ultima_hora, fora_do_plano")
+      .gte("day", from)
+      .lte("day", to);
+    if (machineIds) q = q.in("machine_id", machineIds);
+    return q.order("day").order("start_slot").order("created_at").order("id").range(a, b);
+  });
 }
 
 /** Grava a QTD CLB do setor (ou da estação) no dia. null = apaga. */
@@ -556,20 +584,81 @@ export async function saveAreaDayPeople(
   if (error) throw error;
 }
 
-/** Troca os itens do setor (ou da estação) no dia pela lista informada. */
-export async function saveAreaDayItems(
+/** Troca o plano do setor (ou da estação) no dia pela lista informada. */
+export async function savePlano(
   area_id: string,
   day: string,
   machine_id: string | null,
-  items: AreaDayItemInput[],
+  items: PlanoItemInput[],
 ) {
-  let del = supabase.from("area_day_items").delete().eq("area_id", area_id).eq("day", day);
+  let del = supabase.from("plano_itens").delete().eq("area_id", area_id).eq("day", day);
   del = machine_id ? del.eq("machine_id", machine_id) : del.is("machine_id", null);
   const { error: delErr } = await del;
   if (delErr) throw delErr;
   const rows = items.filter((i) => !!i.item_id).map((i) => ({ area_id, day, machine_id, ...i }));
   if (!rows.length) return;
-  const { error } = await supabase.from("area_day_items").insert(rows);
+  const { error } = await supabase.from("plano_itens").insert(rows);
+  if (error) {
+    if (error.code === "23505") throw new Error("O mesmo item está 2 vezes no plano. Junte numa linha só.");
+    throw error;
+  }
+}
+
+function erroCorrida(e: { code?: string; message?: string }): Error {
+  if (e.code === "23505") return new Error("Essa máquina já tem um item rodando. Finalize ou troque antes.");
+  return new Error(e.message ?? "Erro ao salvar o item");
+}
+
+/** Líder inicia um item na máquina, a partir de uma hora. */
+export async function iniciarCorrida(
+  machine_id: string,
+  day: string,
+  item_id: string,
+  start_slot: number,
+  fora_do_plano: boolean,
+) {
+  const { error } = await supabase
+    .from("item_corridas")
+    .insert({ machine_id, day, item_id, start_slot, fora_do_plano });
+  if (error) throw erroCorrida(error);
+}
+
+/** Líder finaliza o item rodando na hora informada. */
+export async function finalizarCorrida(id: string, end_slot: number) {
+  const { error } = await supabase
+    .from("item_corridas")
+    .update({ end_slot, qtd_ultima_hora: null })
+    .eq("id", id);
+  if (error) throw erroCorrida(error);
+}
+
+/**
+ * Troca de item na mesma hora: finaliza o atual na hora da troca, dizendo quantas peças
+ * dele saíram naquela hora, e inicia o novo na mesma hora (o resto da hora vai para ele).
+ */
+export async function trocarCorrida(
+  atual: Corrida,
+  slot: number,
+  qtd_ultima_hora: number,
+  novo: { item_id: string; fora_do_plano: boolean },
+) {
+  const { error } = await supabase
+    .from("item_corridas")
+    .update({ end_slot: slot, qtd_ultima_hora })
+    .eq("id", atual.id);
+  if (error) throw erroCorrida(error);
+  await iniciarCorrida(atual.machine_id, atual.day, novo.item_id, slot, novo.fora_do_plano);
+}
+
+/** Peças do item finalizado na hora em que outro item começou (o resto vai para o novo). */
+export async function definirQtdUltimaHora(id: string, qtd: number | null) {
+  const { error } = await supabase.from("item_corridas").update({ qtd_ultima_hora: qtd }).eq("id", id);
+  if (error) throw erroCorrida(error);
+}
+
+/** Apaga um item iniciado por engano. */
+export async function excluirCorrida(id: string) {
+  const { error } = await supabase.from("item_corridas").delete().eq("id", id);
   if (error) throw error;
 }
 

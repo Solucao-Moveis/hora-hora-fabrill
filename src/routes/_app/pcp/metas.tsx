@@ -14,19 +14,18 @@ import {
   updatePrototypeTaskStatus,
   deletePrototypeTask,
   fetchAreaDayPeopleRange,
-  fetchAreaDayItemsRange,
+  fetchPlanoRange,
   fetchItems,
   type Item,
   saveAreaDayPeople,
-  saveAreaDayItems,
-  type AreaDayItemInput,
+  savePlano,
   type PrototypeTask,
 } from "@/lib/queries";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { DatePicker } from "@/components/app/DatePicker";
-import { todayIso, formatDateBR, getApontamentoSlots, getGoalTimeSlots, type TimeSlot } from "@/lib/time-slots";
+import { todayIso, formatDateBR } from "@/lib/time-slots";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
@@ -51,7 +50,7 @@ function MetasPage() {
   // QTD CLB e itens do dia, editados e salvos junto com as metas.
   // Chave "setor|estação": estação vazia = setor todo; setor por estação (Montagem) usa a estação.
   const [pendingPeople, setPendingPeople] = useState<Record<string, string>>({});
-  const [pendingItems, setPendingItems] = useState<Record<string, AreaDayItemInput[]>>({});
+  const [pendingItems, setPendingItems] = useState<Record<string, LinhaPlano[]>>({});
 
   const areasQ = useQuery({ queryKey: ["areas"], queryFn: fetchAreas });
   const machinesQ = useQuery({
@@ -71,8 +70,8 @@ function MetasPage() {
     queryFn: () => fetchAreaDayPeopleRange(date, date),
   });
   const itemsQ = useQuery({
-    queryKey: ["area_day_items", date],
-    queryFn: () => fetchAreaDayItemsRange(date, date),
+    queryKey: ["plano_itens", date],
+    queryFn: () => fetchPlanoRange(date, date),
   });
   const catalogoQ = useQuery({ queryKey: ["items"], queryFn: fetchItems });
   const extrasErro = peopleQ.isError || itemsQ.isError || catalogoQ.isError;
@@ -169,11 +168,11 @@ function MetasPage() {
             const saved = peopleQ.data?.find((p) => p.area_id === area.id && (p.machine_id ?? null) === mid);
             return saved ? String(saved.people) : "";
           };
-          const itemsVal = (mid: string | null): AreaDayItemInput[] =>
+          const itemsVal = (mid: string | null): LinhaPlano[] =>
             pendingItems[chave(mid)] ??
             (itemsQ.data ?? [])
-              .filter((i) => i.area_id === area.id && (i.machine_id ?? null) === mid && !!i.item_id)
-              .map((i) => ({ item_id: i.item_id!, start_slot: i.start_slot, end_slot: i.end_slot }));
+              .filter((i) => i.area_id === area.id && (i.machine_id ?? null) === mid)
+              .map((i) => ({ item_id: i.item_id, quantidade: String(i.quantidade) }));
           const totalPessoas = escopos.reduce((s, mid) => s + (Number(peopleVal(mid)) || 0), 0);
           const algumaPessoa = escopos.some((mid) => peopleVal(mid).trim() !== "");
           const areaHasPending =
@@ -188,7 +187,6 @@ function MetasPage() {
           );
           const itensDoDia = (mid: string | null) => (
             <ItensDoDia
-              date={date}
               items={itemsVal(mid)}
               catalogo={catalogoQ.data ?? []}
               onCreated={() => qc.invalidateQueries({ queryKey: ["items"] })}
@@ -281,14 +279,20 @@ function MetasPage() {
                           if (n !== null && (Number.isNaN(n) || n < 0)) throw new Error(`QTD CLB inválida em ${nomeEscopo(mid)}`);
                           pessoasNum.set(mid, n);
                         }
+                        const planoNum = new Map<string | null, { item_id: string; quantidade: number }[]>();
                         for (const mid of itensPend) {
                           const lista = pendingItems[chave(mid)];
                           if (lista.some((i) => !i.item_id)) {
                             throw new Error(`${nomeEscopo(mid)}: escolha o item em todas as linhas (ou remova a linha vazia).`);
                           }
-                          if (sobreposicao(lista)) {
-                            throw new Error(`${nomeEscopo(mid)}: dois itens estão no mesmo horário. Ajuste antes de salvar.`);
+                          if (repetidos(lista).size) {
+                            throw new Error(`${nomeEscopo(mid)}: o mesmo item está 2 vezes. Deixe uma linha só.`);
                           }
+                          const conv = lista.map((i) => ({ item_id: i.item_id, quantidade: Math.round(Number(i.quantidade)) }));
+                          if (conv.some((i) => !i.quantidade || Number.isNaN(i.quantidade) || i.quantidade < 1)) {
+                            throw new Error(`${nomeEscopo(mid)}: coloque a quantidade de cada item (maior que zero).`);
+                          }
+                          planoNum.set(mid, conv);
                         }
                         for (const item of toSave) {
                           await upsertGoal(item.id, date, item.val!, user!.id);
@@ -297,7 +301,7 @@ function MetasPage() {
                           await saveAreaDayPeople(area.id, date, mid, pessoasNum.get(mid) ?? null);
                         }
                         for (const mid of itensPend) {
-                          await saveAreaDayItems(area.id, date, mid, pendingItems[chave(mid)]);
+                          await savePlano(area.id, date, mid, planoNum.get(mid) ?? []);
                         }
                         setPendingPeople((p) => {
                           const next = { ...p };
@@ -311,7 +315,7 @@ function MetasPage() {
                         });
                         await Promise.all([
                           qc.invalidateQueries({ queryKey: ["area_day_people", date] }),
-                          qc.invalidateQueries({ queryKey: ["area_day_items", date] }),
+                          qc.invalidateQueries({ queryKey: ["plano_itens", date] }),
                         ]);
                         setPending((p) => {
                           const next = { ...p };
@@ -342,46 +346,23 @@ function MetasPage() {
 }
 
 // ──────────────────────────────────────────────────────────
-// Itens do dia do setor (nome + das X até Y horas)
+// Itens do dia (plano do PCP): item + quantidade. Quem diz a hora é o líder.
 // ──────────────────────────────────────────────────────────
 
-/** Algum item cruza o horário de outro? */
-function sobreposicao(items: AreaDayItemInput[]): boolean {
-  const v = items.filter((i) => i.item_id);
-  return v.some((a, i) => v.some((b, j) => i < j && a.start_slot <= b.end_slot && b.start_slot <= a.end_slot));
-}
+type LinhaPlano = { item_id: string; quantidade: string };
 
-/**
- * Linha nova sem cruzar com as outras: usa as horas livres do expediente normal
- * (primeiro as que vêm depois do último item, senão o primeiro buraco).
- * Se o expediente já está todo ocupado, a linha de mais de 1 hora que termina
- * por último cede a sua última hora para a nova.
- */
-function novaLinha(items: AreaDayItemInput[], slots: TimeSlot[], ultimoNormal: number): AreaDayItemInput[] {
-  const ocupado = (idx: number) => items.some((i) => idx >= i.start_slot && idx <= i.end_slot);
-  const fimUltimo = items.length ? Math.max(...items.map((i) => i.end_slot)) : -1;
-  const livres = slots.map((s) => s.index).filter((idx) => idx <= ultimoNormal && !ocupado(idx));
-  const inicio = livres.find((idx) => idx > fimUltimo) ?? livres[0];
-  if (inicio !== undefined) {
-    let fim = inicio;
-    while (livres.includes(fim + 1)) fim++;
-    return [...items, { item_id: "", start_slot: inicio, end_slot: fim }];
-  }
-  // dia todo ocupado: a linha de mais de 1 hora que termina por último cede a última hora
-  let k = -1;
-  items.forEach((it, j) => {
-    if (it.end_slot > it.start_slot && (k < 0 || it.end_slot > items[k].end_slot)) k = j;
-  });
-  const ult = items[k];
-  if (ult) {
-    const encolhida = items.map((it, j) => (j === k ? { ...it, end_slot: it.end_slot - 1 } : it));
-    return [...encolhida, { item_id: "", start_slot: ult.end_slot, end_slot: ult.end_slot }];
-  }
-  return [...items, { item_id: "", start_slot: fimUltimo, end_slot: fimUltimo }];
+/** Posições das linhas com item repetido. */
+function repetidos(items: LinhaPlano[]): Set<number> {
+  const out = new Set<number>();
+  items.forEach((a, i) =>
+    items.forEach((b, j) => {
+      if (i !== j && a.item_id && a.item_id === b.item_id) out.add(i);
+    }),
+  );
+  return out;
 }
 
 function ItensDoDia({
-  date,
   items,
   catalogo,
   onCreated,
@@ -389,57 +370,59 @@ function ItensDoDia({
   erro,
   onChange,
 }: {
-  date: string;
-  items: AreaDayItemInput[];
+  items: LinhaPlano[];
   catalogo: Item[];
   onCreated: (item: Item) => void;
   disabled: boolean;
   erro: boolean;
-  onChange: (items: AreaDayItemInput[]) => void;
+  onChange: (items: LinhaPlano[]) => void;
 }) {
-  const slots: TimeSlot[] = getApontamentoSlots(date);
-  const ultimoNormal = getGoalTimeSlots(false, date).at(-1)?.index ?? slots.at(-1)!.index;
-  const cruzados = new Set<number>();
-  items.forEach((a, i) =>
-    items.forEach((b, j) => {
-      if (i !== j && a.item_id && b.item_id && a.start_slot <= b.end_slot && b.start_slot <= a.end_slot) {
-        cruzados.add(i);
-        cruzados.add(j);
-      }
-    }),
-  );
-  const set = (i: number, patch: Partial<AreaDayItemInput>) =>
+  const rep = repetidos(items);
+  const set = (i: number, patch: Partial<LinhaPlano>) =>
     onChange(items.map((it, k) => (k === i ? { ...it, ...patch } : it)));
+  const total = items.reduce((s, i) => s + (Number(i.quantidade) || 0), 0);
 
   return (
     <div className="col-span-full space-y-2 rounded-lg border border-dashed bg-muted/20 p-3">
-      <div className="flex items-center justify-between">
-        <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Itens do dia</span>
-        {erro && <span className="text-[11px] text-destructive">Indisponível: falta rodar o SQL do cadastro de itens.</span>}
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          Itens do dia
+        </span>
+        {erro ? (
+          <span className="text-[11px] text-destructive">Indisponível: falta rodar o SQL do plano de itens.</span>
+        ) : (
+          items.length > 0 && (
+            <span className="text-[11px] text-muted-foreground">
+              Total planejado: <span className="font-semibold tabular-nums text-foreground">{total}</span>
+            </span>
+          )
+        )}
       </div>
+      {items.length === 0 && !erro && (
+        <p className="text-xs text-muted-foreground">
+          Nenhum item planejado. O líder vai escolher o item na hora de lançar.
+        </p>
+      )}
       {items.map((it, i) => (
         <div key={i} className="flex flex-wrap items-center gap-2">
           <ItemPicker
             items={catalogo}
             value={it.item_id || null}
             disabled={disabled}
-            invalid={cruzados.has(i)}
+            invalid={rep.has(i)}
             onChange={(id) => set(i, { item_id: id })}
             onCreated={onCreated}
           />
-          <span className="text-xs text-muted-foreground">das</span>
-          <SlotSelect
-            slots={slots}
-            value={it.start_slot}
+          <span className="text-xs text-muted-foreground">qtd</span>
+          <Input
+            type="number"
+            inputMode="numeric"
+            min={1}
+            placeholder="–"
+            value={it.quantidade}
             disabled={disabled}
-            onChange={(v) => set(i, { start_slot: v, end_slot: Math.max(v, it.end_slot) })}
-          />
-          <span className="text-xs text-muted-foreground">até</span>
-          <SlotSelect
-            slots={slots.filter((s) => s.index >= it.start_slot)}
-            value={it.end_slot}
-            disabled={disabled}
-            onChange={(v) => set(i, { end_slot: v })}
+            onChange={(e) => set(i, { quantidade: e.target.value })}
+            className="h-9 w-24 bg-card text-right font-semibold tabular-nums"
           />
           <Button
             type="button"
@@ -454,49 +437,18 @@ function ItensDoDia({
           </Button>
         </div>
       ))}
-      {cruzados.size > 0 && (
-        <p className="text-xs text-destructive">Dois itens estão no mesmo horário. Ajuste as horas.</p>
-      )}
+      {rep.size > 0 && <p className="text-xs text-destructive">O mesmo item está 2 vezes. Deixe uma linha só.</p>}
       <Button
         type="button"
         size="sm"
         variant="outline"
         className="h-8 bg-card"
         disabled={disabled}
-        onClick={() => {
-          onChange(novaLinha(items, slots, ultimoNormal));
-        }}
+        onClick={() => onChange([...items, { item_id: "", quantidade: "" }])}
       >
         <Plus className="h-3.5 w-3.5" /> Adicionar item
       </Button>
     </div>
-  );
-}
-
-function SlotSelect({
-  slots,
-  value,
-  disabled,
-  onChange,
-}: {
-  slots: TimeSlot[];
-  value: number;
-  disabled: boolean;
-  onChange: (v: number) => void;
-}) {
-  return (
-    <select
-      value={value}
-      disabled={disabled}
-      onChange={(e) => onChange(Number(e.target.value))}
-      className="h-9 rounded-md border bg-card px-2 text-sm font-medium"
-    >
-      {slots.map((s) => (
-        <option key={s.index} value={s.index}>
-          {s.label}
-        </option>
-      ))}
-    </select>
   );
 }
 

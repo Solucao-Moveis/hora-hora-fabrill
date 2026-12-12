@@ -22,7 +22,8 @@ import {
   fetchProducaoDiaAll,
   fetchOvertimeRange,
   fetchAreaDayPeopleRange,
-  fetchAreaDayItemsRange,
+  fetchCorridasRange,
+  fetchPlanoRange,
   fetchItems,
 } from "@/lib/queries";
 import { todayIso } from "@/lib/time-slots";
@@ -123,14 +124,15 @@ function DevDashboardPage() {
         fetchAreaDayPeopleRange(histFrom, to),
       ]);
       // Hora a hora só para os itens de um setor, e só no período escolhido
-      const [entries, items, catalogo] = todosSetores
-        ? [[], [], []]
+      const [entries, corridas, plano, catalogo] = todosSetores
+        ? [[], [], [], []]
         : await Promise.all([
             fetchEntriesRangeAll(from, to, machineIds),
-            fetchAreaDayItemsRange(from, to),
+            fetchCorridasRange(from, to, machineIds),
+            fetchPlanoRange(from, to),
             fetchItems(),
           ]);
-      return { goals, porDia, overtimeDays, people, entries, items, catalogo };
+      return { goals, porDia, overtimeDays, people, entries, corridas, plano, catalogo };
     },
   });
 
@@ -142,7 +144,7 @@ function DevDashboardPage() {
 
   const calc = useMemo(() => {
     if (todosSetores || !dadosQ.data || !machinesQ.data || !areaId) return null;
-    const { goals, porDia, overtimeDays, people, entries, items, catalogo } = dadosQ.data;
+    const { goals, porDia, overtimeDays, people, entries, corridas, plano, catalogo } = dadosQ.data;
     const todas = machinesQ.data;
     const machines = estacaoId ? todas.filter((m) => m.id === estacaoId) : todas;
     const base = {
@@ -151,8 +153,6 @@ function DevDashboardPage() {
       entries: porDia,
       overtimeDays,
       people: people.filter((p) => p.area_id === areaId),
-      items: items.filter((i) => i.area_id === areaId),
-      itemNames: new Map(catalogo.map((c) => [c.id, c.description ? `${c.code} · ${c.description}` : c.code])),
     };
     const dias = calcularDias({ ...base, days: listDays(from, to) }).filter(temDado);
     // hoje ainda não acabou: fica fora do histórico e das contas do período
@@ -161,7 +161,17 @@ function DevDashboardPage() {
     return {
       dias,
       resumo,
-      itens: calcularItens({ ...base, entries, days: listDays(from, to) }),
+      itens: calcularItens({
+        ...base,
+        entries,
+        days: listDays(from, to),
+        corridas,
+        // plano do setor; com estação escolhida, só o plano dela
+        plano: plano.filter(
+          (p) => p.area_id === areaId && (!estacaoId || p.machine_id === estacaoId),
+        ),
+        itemNames: new Map(catalogo.map((c) => [c.id, c.description ? `${c.code} · ${c.description}` : c.code])),
+      }),
       previsao: prever(historico, resumo.mediaMeta),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -178,7 +188,6 @@ function DevDashboardPage() {
         entries: porDia,
         overtimeDays,
         people: people.filter((p) => p.area_id === a.id),
-        items: [],
       }).filter(temDado);
       return { area: a, resumo: resumir(dias, hoje) };
     });
@@ -497,16 +506,19 @@ function Conteudo({ calc, hoje }: { calc: Calc; hoje: string }) {
           <CardTitle className="text-base">Por item</CardTitle>
         </CardHeader>
         <CardContent className="overflow-x-auto">
-          {itens.length === 0 || (itens.length === 1 && itens[0].item === SEM_ITEM) ? (
+          {itens.length === 0 || (itens.length === 1 && !itens[0].itemId) ? (
             <p className="py-4 text-sm text-muted-foreground">
-              Nenhum item marcado neste período. O PCP marca o item do dia na tela Metas, embaixo do nome do setor.
+              Nenhum item neste período. O PCP planeja os itens do dia na tela Metas, e o líder inicia o item no
+              Apontamento quando começa a fazer.
             </p>
           ) : (
-            <table className="w-full min-w-[560px] text-sm">
+            <table className="w-full min-w-[720px] text-sm">
               <thead>
                 <tr className="border-b text-xs uppercase tracking-wide text-muted-foreground">
                   <th className="py-2 text-left font-medium">Item</th>
+                  <th className="py-2 text-right font-medium">Planejado</th>
                   <th className="py-2 text-right font-medium">Produzido</th>
+                  <th className="py-2 text-right font-medium">% do plano</th>
                   <th className="py-2 text-right font-medium">Horas</th>
                   <th className="py-2 text-right font-medium">Peças/hora</th>
                   <th className="py-2 text-right font-medium">Peças/pessoa/h</th>
@@ -514,16 +526,35 @@ function Conteudo({ calc, hoje }: { calc: Calc; hoje: string }) {
                 </tr>
               </thead>
               <tbody>
-                {itens.map((it) => (
-                  <tr key={it.item} className={cn("border-b last:border-0", it.item === SEM_ITEM && "text-muted-foreground")}>
-                    <td className="py-2 font-medium">{it.item}</td>
+                {itens.map((it) => {
+                  const pct = it.planejado > 0 ? it.produzido / it.planejado : null;
+                  return (
+                  <tr key={it.itemId ?? SEM_ITEM} className={cn("border-b last:border-0", !it.itemId && "text-muted-foreground")}>
+                    <td className="py-2 font-medium">
+                      {it.item}
+                      {it.foraDoPlano && (
+                        <span className="ml-2 rounded border border-warning/40 bg-warning/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-warning-foreground">
+                          fora do plano
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2 text-right tabular-nums">{it.planejado > 0 ? fmtInt(it.planejado) : "—"}</td>
                     <td className="py-2 text-right font-semibold tabular-nums">{fmtInt(it.produzido)}</td>
-                    <td className="py-2 text-right tabular-nums">{it.item === SEM_ITEM ? "—" : fmtInt(it.horas)}</td>
+                    <td
+                      className={cn(
+                        "py-2 text-right font-semibold tabular-nums",
+                        pct !== null && (pct >= 1 ? "text-success" : pct < 0.8 ? "text-destructive" : ""),
+                      )}
+                    >
+                      {pct !== null ? `${Math.round(pct * 100)}%` : "—"}
+                    </td>
+                    <td className="py-2 text-right tabular-nums">{!it.itemId ? "—" : fmtDec(it.horas)}</td>
                     <td className="py-2 text-right tabular-nums">{it.porHora !== null ? fmtDec(it.porHora) : "—"}</td>
                     <td className="py-2 text-right tabular-nums">{it.ppph !== null ? fmtDec(it.ppph) : "—"}</td>
                     <td className="py-2 text-right tabular-nums">{it.dias}</td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           )}

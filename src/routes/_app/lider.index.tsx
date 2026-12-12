@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/auth-context";
 import {
@@ -21,6 +21,11 @@ import {
   createPrototypeTask,
   updatePrototypeTaskStatus,
   deletePrototypeTask,
+  fetchAreas,
+  fetchPlanoRange,
+  fetchCorridasRange,
+  fetchItems,
+  type Corrida,
   type Collaborator,
   type Machine,
   type PrototypeTask,
@@ -48,6 +53,8 @@ import { ContagemAviso } from "@/components/app/ContagemAviso";
 import { fetchContagemStatus } from "@/lib/contagem.functions";
 import type { AreaRef } from "@/lib/auth-context";
 import { agruparPorSubsetor, filtroEmUso } from "@/lib/subsetores";
+import { ItemDaMaquina, type PlanoDaMaquina } from "@/components/app/ItemDaMaquina";
+import { addDays, dividirHora } from "@/lib/produtividade";
 
 export const Route = createFileRoute("/_app/lider/")({
   component: LiderPage,
@@ -117,6 +124,36 @@ function LiderPage() {
     enabled: taskAreaIds.length > 0,
   });
 
+  // Itens: plano do PCP no dia + itens que o líder iniciou (com 7 dias antes, para o "continuar")
+  const areasInfoQ = useQuery({ queryKey: ["areas"], queryFn: fetchAreas });
+  const planoQ = useQuery({
+    queryKey: ["plano_itens", date],
+    queryFn: () => fetchPlanoRange(date, date),
+  });
+  const corridasQ = useQuery({
+    queryKey: ["item_corridas", date, machineIds],
+    queryFn: () => fetchCorridasRange(addDays(date, -7), date, machineIds),
+    enabled: machineIds.length > 0,
+  });
+  const catalogoQ = useQuery({ queryKey: ["items"], queryFn: fetchItems });
+  // falta o SQL do plano/itens: a tela continua funcionando sem a parte de itens
+  const itensOk = planoQ.isSuccess && corridasQ.isSuccess && catalogoQ.isSuccess;
+
+  /** Peças de cada item hoje, por máquina (a hora da troca é dividida). */
+  const feitoPorMaquina = useMemo(() => {
+    const out = new Map<string, Map<string, number>>();
+    const corr = (corridasQ.data ?? []).filter((c) => c.day === date);
+    for (const e of entriesQ.data ?? []) {
+      const partes = dividirHora(corr.filter((c) => c.machine_id === e.machine_id), e.hour_slot, e.quantity);
+      for (const p of partes) {
+        const m = out.get(e.machine_id) ?? new Map<string, number>();
+        m.set(p.corrida.item_id, (m.get(p.corrida.item_id) ?? 0) + p.qtd);
+        out.set(e.machine_id, m);
+      }
+    }
+    return out;
+  }, [corridasQ.data, entriesQ.data, date]);
+
   const overtime = !!overtimeQ.data;
 
   if (!isLider) {
@@ -175,6 +212,20 @@ function LiderPage() {
           const areaOptions = activeCollabs
             .filter((c) => c.area_id === area.id)
             .map((c) => c.name);
+          const porPosto = !!areasInfoQ.data?.find((a) => a.id === area.id)?.por_posto;
+          /** Plano que vale para a máquina: o da estação (setor por estação) ou o do setor. */
+          const planoDe = (m: Machine): PlanoDaMaquina[] => {
+            const linhas = (planoQ.data ?? []).filter(
+              (p) => p.area_id === area.id && (porPosto ? p.machine_id === m.id : !p.machine_id),
+            );
+            // feito: só a estação (por estação) ou o setor todo (plano do setor)
+            const maquinas = porPosto ? [m.id] : areaMachines.map((x) => x.id);
+            return linhas.map((p) => ({
+              item_id: p.item_id,
+              quantidade: p.quantidade,
+              feito: maquinas.reduce((s, id) => s + (feitoPorMaquina.get(id)?.get(p.item_id) ?? 0), 0),
+            }));
+          };
           return (
             <div key={area.id} className="space-y-3">
               <h2 className="text-lg font-semibold">{area.name}</h2>
@@ -214,9 +265,29 @@ function LiderPage() {
                     .filter((o) => o.machine_id !== m.id)
                     .map((o) => (o.operator_name ?? "").trim())
                     .filter((n) => n.length > 0 && !myOps.includes(n));
+                  const corridasHoje = (corridasQ.data ?? []).filter((c) => c.machine_id === m.id && c.day === date);
+                  const anteriorAberta =
+                    [...(corridasQ.data ?? [])]
+                      .reverse()
+                      .find((c) => c.machine_id === m.id && c.day < date && c.end_slot === null) ?? null;
                   return (
                     <MachineCard
                       key={m.id}
+                      corridas={corridasHoje}
+                      itemNome={(id) => catalogoQ.data?.find((c) => c.id === id)?.code ?? "?"}
+                      itemBox={
+                        itensOk ? (
+                          <ItemDaMaquina
+                            machineId={m.id}
+                            date={date}
+                            corridas={corridasHoje}
+                            anteriorAberta={anteriorAberta}
+                            plano={planoDe(m)}
+                            catalogo={catalogoQ.data ?? []}
+                            onChanged={() => qc.invalidateQueries({ queryKey: ["item_corridas", date, machineIds] })}
+                          />
+                        ) : null
+                      }
                       machine={m}
                       date={date}
                       userId={user!.id}
@@ -651,7 +722,13 @@ function MachineCard({
   entries,
   justification,
   onChanged,
+  corridas,
+  itemNome,
+  itemBox,
 }: {
+  corridas: Corrida[];
+  itemNome: (id: string) => string;
+  itemBox: ReactNode;
   machine: Machine;
   date: string;
   userId: string;
@@ -753,12 +830,20 @@ function MachineCard({
             />
           </div>
         </div>
+        {itemBox}
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-5">
           {getApontamentoSlots(date).map((slot) => {
             const e = entries.find((x) => x.hour_slot === slot.index);
+            const partes = dividirHora(corridas, slot.index, e?.quantity ?? 0);
             return (
               <SlotInput
                 key={slot.index}
+                itemTag={partes.map((p) => itemNome(p.corrida.item_id)).join(" → ")}
+                itemTitle={
+                  e && partes.length > 1
+                    ? partes.map((p) => `${itemNome(p.corrida.item_id)}: ${p.qtd}`).join(" · ")
+                    : undefined
+                }
                 slot={slot.label}
                 quantity={e?.quantity ?? null}
                 observation={e?.observation ?? ""}
@@ -813,6 +898,8 @@ function MachineCard({
 }
 
 function SlotInput({
+  itemTag,
+  itemTitle,
   slot,
   quantity,
   observation,
@@ -828,6 +915,9 @@ function SlotInput({
   qtdCodi: number | null;
   onSave: (q: number, obs: string) => Promise<void>;
   onDelete: () => Promise<void>;
+  /** Item(ns) que a máquina estava fazendo nessa hora. */
+  itemTag?: string;
+  itemTitle?: string;
 }) {
   const [q, setQ] = useState<string>(quantity != null ? String(quantity) : "");
   const [obs, setObs] = useState<string>(observation);
@@ -919,6 +1009,14 @@ function SlotInput({
         placeholder="obs."
         className="mt-1 h-7 text-[11px]"
       />
+      {itemTag && (
+        <div
+          title={itemTitle ?? itemTag}
+          className="mt-1 truncate rounded bg-primary/10 px-1 py-0.5 text-center text-[10px] font-semibold text-primary"
+        >
+          {itemTag}
+        </div>
+      )}
       {corrigida && (
         <button
           type="button"

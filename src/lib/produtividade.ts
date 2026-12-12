@@ -2,12 +2,12 @@
  * Contas do Dev Dashboard: produtividade por dia, por pessoa e por item.
  * Usa as mesmas regras de meta do Dashboard (time-slots.ts), para os números baterem.
  */
-import type { AreaDayItem, Entry, Goal, Machine } from "@/lib/queries";
+import type { Corrida, Entry, Goal, Machine, PlanoItem } from "@/lib/queries";
 import { ALL_TIME_SLOTS, effectiveDayGoal, expectedForSlot, getGoalTimeSlots } from "@/lib/time-slots";
 
 /** Mínimo de dias com pessoas para mostrar a previsão. */
 export const MIN_DIAS_PREVISAO = 5;
-/** Item usado quando a hora não tem item marcado pelo PCP. */
+/** Item usado quando a hora não tem item iniciado pelo líder. */
 export const SEM_ITEM = "Sem item";
 
 export type DiaProd = {
@@ -27,9 +27,15 @@ export type DiaProd = {
 };
 
 export type ItemProd = {
+  /** id do item (vazio = sem item). */
+  itemId: string | null;
   item: string;
   produzido: number;
-  /** Horas marcadas para o item (soma dos dias). */
+  /** Quanto o PCP planejou do item no período (0 = não estava no plano). */
+  planejado: number;
+  /** Algum início deste item foi fora do plano do PCP. */
+  foraDoPlano: boolean;
+  /** Horas de máquina com o item (hora da troca conta a fração das peças). */
   horas: number;
   /** Horas x pessoas (só dos dias com QTD CLB). */
   pessoaHoras: number;
@@ -51,10 +57,18 @@ type Entrada = {
   entries: Entry[];
   overtimeDays: Set<string>;
   people: PessoasDia[];
-  items: AreaDayItem[];
+  /** Itens iniciados/finalizados pelo líder. */
+  corridas?: Corrida[];
+  /** Plano do PCP (já filtrado para o setor/estação escolhidos). */
+  plano?: PlanoItem[];
   /** id do item → nome para mostrar (código do cadastro). */
   itemNames?: Map<string, string>;
 };
+
+/** Último índice de hora (19h). Item rodando vai até aqui. */
+const ULTIMO_SLOT = ALL_TIME_SLOTS.at(-1)!.index;
+
+export type ParteDaHora = { corrida: Corrida; qtd: number; fracao: number };
 
 function horasDoDia(day: string, overtime: boolean): number {
   return getGoalTimeSlots(overtime, day).reduce((s, t) => s + t.minutes, 0) / 60;
@@ -103,19 +117,57 @@ export function calcularDias({ days, machines, goals, entries, overtimeDays, peo
 }
 
 /**
- * Produção de cada hora vai para o item que o PCP marcou naquela hora.
- * Item de estação vale só para a produção dela; item do setor vale para todas.
- * Pessoas do item: as da estação (item de estação) ou as do setor (item do setor).
+ * Como a produção de uma hora se divide entre os itens do líder.
+ * - 1 item na hora: leva tudo.
+ * - Troca na hora: o item que acabou nela leva qtd_ultima_hora; o último a começar leva o resto.
+ * corridas: as da máquina no dia (qualquer ordem).
  */
-export function calcularItens({ days, machines, entries, people, items, itemNames }: Entrada): ItemProd[] {
+export function dividirHora(corridas: Corrida[], slot: number, total: number): ParteDaHora[] {
+  const cobrem = corridas
+    .filter((c) => c.start_slot <= slot && slot <= (c.end_slot ?? ULTIMO_SLOT))
+    .sort((a, b) => a.start_slot - b.start_slot || (a.end_slot ?? ULTIMO_SLOT + 1) - (b.end_slot ?? ULTIMO_SLOT + 1));
+  if (!cobrem.length) return [];
+  if (cobrem.length === 1) return [{ corrida: cobrem[0], qtd: total, fracao: 1 }];
+  // estorno do CODI (hora negativa): vai todo para o item mais recente
+  if (total <= 0) {
+    return cobrem.map((c, i) => {
+      const ultimo = i === cobrem.length - 1;
+      return { corrida: c, qtd: ultimo ? total : 0, fracao: ultimo ? 1 : 0 };
+    });
+  }
+  let usado = 0;
+  const partes = cobrem.map((c, i) => {
+    if (i === cobrem.length - 1) return { corrida: c, qtd: total - usado, fracao: 0 };
+    const qtd = Math.min(c.end_slot === slot ? (c.qtd_ultima_hora ?? 0) : 0, total - usado);
+    usado += qtd;
+    return { corrida: c, qtd, fracao: 0 };
+  });
+  for (const p of partes) p.fracao = p.qtd / total;
+  return partes;
+}
+
+/**
+ * Produção por item, a partir dos itens que o líder iniciou/finalizou em cada máquina.
+ * - A hora conta para o item só se teve lançamento (o líder ou o CODI lançou a hora).
+ * - Hora da troca: dividida pelas peças (dividirHora).
+ * - Pessoas: as da estação (setor por estação); senão as do setor divididas
+ *   igualmente entre as máquinas que tiveram lançamento no dia.
+ */
+export function calcularItens({ days, machines, entries, people, corridas = [], plano = [], itemNames }: Entrada): ItemProd[] {
   const ids = new Set(machines.map((m) => m.id));
-  const acc = new Map<string, ItemProd & { diasSet: Set<string>; horasVistas: Set<string> }>();
-  const get = (k: string, nome: string) => {
+  type Acc = ItemProd & { diasSet: Set<string> };
+  const acc = new Map<string, Acc>();
+  const nome = (id: string) => itemNames?.get(id) ?? "(item removido)";
+  const get = (id: string | null) => {
+    const k = id ?? "__sem__";
     let it = acc.get(k);
     if (!it) {
       it = {
-        item: nome,
+        itemId: id,
+        item: id ? nome(id) : SEM_ITEM,
         produzido: 0,
+        planejado: 0,
+        foraDoPlano: false,
         horas: 0,
         pessoaHoras: 0,
         produzidoComPessoas: 0,
@@ -123,65 +175,67 @@ export function calcularItens({ days, machines, entries, people, items, itemName
         porHora: null,
         ppph: null,
         diasSet: new Set(),
-        horasVistas: new Set(),
       };
       acc.set(k, it);
     }
     return it;
   };
 
+  for (const p of plano) get(p.item_id).planejado += p.quantidade;
+
   for (const day of days) {
-    const itensDia = items.filter((i) => i.day === day && i.item_id);
-    const pessoasSetor = pessoasDoDia(day, ids, people);
     const qtd = new Map<string, number>(); // "machine|slot" → peças
     for (const e of entries) {
       if (e.entry_date !== day || !ids.has(e.machine_id)) continue;
       const k = `${e.machine_id}|${e.hour_slot}`;
       qtd.set(k, (qtd.get(k) ?? 0) + e.quantity);
     }
+    const maquinasComLancamento = new Set([...qtd.keys()].map((k) => k.split("|")[0])).size || 1;
+    const pessoasSetor = pessoasDoDia(day, ids, people.filter((p) => !p.machine_id));
     for (const m of machines) {
-      const pessoasEstacao = pessoasDoDia(day, new Set([m.id]), people.filter((p) => p.machine_id));
+      const doDia = corridas.filter((c) => c.machine_id === m.id && c.day === day);
+      for (const c of doDia) if (c.fora_do_plano) get(c.item_id).foraDoPlano = true;
+      const estacao = pessoasDoDia(day, new Set([m.id]), people.filter((p) => p.machine_id));
+      const pessoas = estacao ?? (pessoasSetor ? pessoasSetor / maquinasComLancamento : null);
       for (const slot of ALL_TIME_SLOTS) {
-        const cobre = (i: AreaDayItem) => slot.index >= i.start_slot && slot.index <= i.end_slot;
-        const daEstacao = itensDia.find((i) => i.machine_id === m.id && cobre(i));
-        const doSetor = itensDia.find((i) => !i.machine_id && cobre(i));
-        const marcado = daEstacao ?? doSetor;
-        const q = qtd.get(`${m.id}|${slot.index}`) ?? 0;
-        if (!marcado) {
+        const k = `${m.id}|${slot.index}`;
+        if (!qtd.has(k)) continue; // hora sem lançamento não conta
+        const q = qtd.get(k)!;
+        const h = slot.minutes / 60;
+        const partes = dividirHora(doDia, slot.index, q);
+        if (!partes.length) {
           if (q !== 0) {
-            const it = get("__sem__", SEM_ITEM);
+            const it = get(null);
             it.produzido += q;
             it.diasSet.add(day);
           }
           continue;
         }
-        const it = get(marcado.item_id!, itemNames?.get(marcado.item_id!) ?? "(item removido)");
-        const pessoas = daEstacao ? pessoasEstacao : pessoasSetor;
-        // a hora conta uma vez por item: por estação (item de estação) ou pelo setor
-        const chaveHora = `${day}|${slot.index}|${daEstacao ? m.id : "setor"}`;
-        it.produzido += q;
-        it.diasSet.add(day);
-        if (pessoas && pessoas > 0) it.produzidoComPessoas += q;
-        if (!it.horasVistas.has(chaveHora)) {
-          it.horasVistas.add(chaveHora);
-          it.horas += slot.minutes / 60;
-          if (pessoas && pessoas > 0) it.pessoaHoras += pessoas * (slot.minutes / 60);
+        for (const p of partes) {
+          const it = get(p.corrida.item_id);
+          it.produzido += p.qtd;
+          it.horas += h * p.fracao;
+          it.diasSet.add(day);
+          if (pessoas && pessoas > 0) {
+            it.pessoaHoras += pessoas * h * p.fracao;
+            it.produzidoComPessoas += p.qtd;
+          }
         }
       }
     }
   }
 
   return [...acc.values()]
-    .map(({ diasSet, horasVistas: _h, ...it }) => ({
+    .map(({ diasSet, ...it }) => ({
       ...it,
       dias: diasSet.size,
-      porHora: it.item !== SEM_ITEM && it.horas > 0 ? it.produzido / it.horas : null,
+      porHora: it.itemId && it.horas > 0 ? it.produzido / it.horas : null,
       ppph: it.pessoaHoras > 0 ? it.produzidoComPessoas / it.pessoaHoras : null,
     }))
     .sort((a, b) => {
-      if (a.item === SEM_ITEM) return 1;
-      if (b.item === SEM_ITEM) return -1;
-      return b.produzido - a.produzido;
+      if (!a.itemId) return 1;
+      if (!b.itemId) return -1;
+      return b.produzido - a.produzido || b.planejado - a.planejado;
     });
 }
 

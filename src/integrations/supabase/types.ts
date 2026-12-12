@@ -14,18 +14,58 @@ export type Database = {
   }
   public: {
     Tables: {
-      area_day_items: {
+      item_corridas: {
+        Row: {
+          created_at: string
+          created_by: string | null
+          day: string
+          end_slot: number | null
+          fora_do_plano: boolean
+          id: string
+          item_id: string
+          machine_id: string
+          qtd_ultima_hora: number | null
+          start_slot: number
+          updated_at: string
+        }
+        Insert: {
+          created_at?: string
+          created_by?: string | null
+          day: string
+          end_slot?: number | null
+          fora_do_plano?: boolean
+          id?: string
+          item_id: string
+          machine_id: string
+          qtd_ultima_hora?: number | null
+          start_slot: number
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          created_by?: string | null
+          day?: string
+          end_slot?: number | null
+          fora_do_plano?: boolean
+          id?: string
+          item_id?: string
+          machine_id?: string
+          qtd_ultima_hora?: number | null
+          start_slot?: number
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      plano_itens: {
         Row: {
           area_id: string
           created_at: string
           created_by: string | null
           day: string
-          end_slot: number
           id: string
+          item_id: string
           machine_id: string | null
-          item_id: string | null
-          item_name: string | null
-          start_slot: number
+          quantidade: number
           updated_at: string
         }
         Insert: {
@@ -33,12 +73,10 @@ export type Database = {
           created_at?: string
           created_by?: string | null
           day: string
-          end_slot: number
           id?: string
+          item_id: string
           machine_id?: string | null
-          item_id?: string | null
-          item_name?: string | null
-          start_slot: number
+          quantidade: number
           updated_at?: string
         }
         Update: {
@@ -46,12 +84,10 @@ export type Database = {
           created_at?: string
           created_by?: string | null
           day?: string
-          end_slot?: number
           id?: string
+          item_id?: string
           machine_id?: string | null
-          item_id?: string | null
-          item_name?: string | null
-          start_slot?: number
+          quantidade?: number
           updated_at?: string
         }
         Relationships: []

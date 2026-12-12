@@ -31,7 +31,8 @@ export function ItemPicker({
   disabled?: boolean;
   invalid?: boolean;
   onChange: (id: string) => void;
-  onCreated: (item: Item) => void;
+  /** Sem esta função, some o "+ Novo item" (ex.: líder, que não cadastra item). */
+  onCreated?: (item: Item) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [busca, setBusca] = useState("");
@@ -97,6 +98,7 @@ export function ItemPicker({
                 ))}
               </CommandGroup>
             </CommandList>
+            {onCreated && (
             <div className="border-t p-1">
               <Button
                 type="button"
@@ -112,6 +114,7 @@ export function ItemPicker({
                 {busca.trim() && <span className="ml-1 truncate text-muted-foreground">"{busca.trim()}"</span>}
               </Button>
             </div>
+            )}
           </Command>
         </PopoverContent>
       </Popover>
@@ -126,7 +129,7 @@ export function ItemPicker({
           setBusca("");
         }}
         onCriado={(it) => {
-          onCreated(it);
+          onCreated?.(it);
           onChange(it.id);
           setNovoAberto(false);
           setBusca("");
