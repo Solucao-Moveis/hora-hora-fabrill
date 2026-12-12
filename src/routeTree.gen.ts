@@ -20,6 +20,7 @@ import { Route as AppPcpUsuariosRouteImport } from './routes/_app/pcp/usuarios'
 import { Route as AppPcpTvRouteImport } from './routes/_app/pcp/tv'
 import { Route as AppPcpRelatoriosRouteImport } from './routes/_app/pcp/relatorios'
 import { Route as AppPcpMetasRouteImport } from './routes/_app/pcp/metas'
+import { Route as AppPcpItensRouteImport } from './routes/_app/pcp/itens'
 import { Route as AppPcpDesviosRouteImport } from './routes/_app/pcp/desvios'
 import { Route as AppPcpDashboardRouteImport } from './routes/_app/pcp/dashboard'
 import { Route as AppLiderDashboardRouteImport } from './routes/_app/lider.dashboard'
@@ -78,6 +79,11 @@ const AppPcpMetasRoute = AppPcpMetasRouteImport.update({
   path: '/pcp/metas',
   getParentRoute: () => AppRoute,
 } as any)
+const AppPcpItensRoute = AppPcpItensRouteImport.update({
+  id: '/pcp/itens',
+  path: '/pcp/itens',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppPcpDesviosRoute = AppPcpDesviosRouteImport.update({
   id: '/pcp/desvios',
   path: '/pcp/desvios',
@@ -103,6 +109,7 @@ export interface FileRoutesByFullPath {
   '/lider/dashboard': typeof AppLiderDashboardRoute
   '/pcp/dashboard': typeof AppPcpDashboardRoute
   '/pcp/desvios': typeof AppPcpDesviosRoute
+  '/pcp/itens': typeof AppPcpItensRoute
   '/pcp/metas': typeof AppPcpMetasRoute
   '/pcp/relatorios': typeof AppPcpRelatoriosRoute
   '/pcp/tv': typeof AppPcpTvRoute
@@ -118,6 +125,7 @@ export interface FileRoutesByTo {
   '/lider/dashboard': typeof AppLiderDashboardRoute
   '/pcp/dashboard': typeof AppPcpDashboardRoute
   '/pcp/desvios': typeof AppPcpDesviosRoute
+  '/pcp/itens': typeof AppPcpItensRoute
   '/pcp/metas': typeof AppPcpMetasRoute
   '/pcp/relatorios': typeof AppPcpRelatoriosRoute
   '/pcp/tv': typeof AppPcpTvRoute
@@ -135,6 +143,7 @@ export interface FileRoutesById {
   '/_app/lider/dashboard': typeof AppLiderDashboardRoute
   '/_app/pcp/dashboard': typeof AppPcpDashboardRoute
   '/_app/pcp/desvios': typeof AppPcpDesviosRoute
+  '/_app/pcp/itens': typeof AppPcpItensRoute
   '/_app/pcp/metas': typeof AppPcpMetasRoute
   '/_app/pcp/relatorios': typeof AppPcpRelatoriosRoute
   '/_app/pcp/tv': typeof AppPcpTvRoute
@@ -152,6 +161,7 @@ export interface FileRouteTypes {
     | '/lider/dashboard'
     | '/pcp/dashboard'
     | '/pcp/desvios'
+    | '/pcp/itens'
     | '/pcp/metas'
     | '/pcp/relatorios'
     | '/pcp/tv'
@@ -167,6 +177,7 @@ export interface FileRouteTypes {
     | '/lider/dashboard'
     | '/pcp/dashboard'
     | '/pcp/desvios'
+    | '/pcp/itens'
     | '/pcp/metas'
     | '/pcp/relatorios'
     | '/pcp/tv'
@@ -183,6 +194,7 @@ export interface FileRouteTypes {
     | '/_app/lider/dashboard'
     | '/_app/pcp/dashboard'
     | '/_app/pcp/desvios'
+    | '/_app/pcp/itens'
     | '/_app/pcp/metas'
     | '/_app/pcp/relatorios'
     | '/_app/pcp/tv'
@@ -277,6 +289,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppPcpMetasRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/pcp/itens': {
+      id: '/_app/pcp/itens'
+      path: '/pcp/itens'
+      fullPath: '/pcp/itens'
+      preLoaderRoute: typeof AppPcpItensRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/pcp/desvios': {
       id: '/_app/pcp/desvios'
       path: '/pcp/desvios'
@@ -306,6 +325,7 @@ interface AppRouteChildren {
   AppLiderDashboardRoute: typeof AppLiderDashboardRoute
   AppPcpDashboardRoute: typeof AppPcpDashboardRoute
   AppPcpDesviosRoute: typeof AppPcpDesviosRoute
+  AppPcpItensRoute: typeof AppPcpItensRoute
   AppPcpMetasRoute: typeof AppPcpMetasRoute
   AppPcpRelatoriosRoute: typeof AppPcpRelatoriosRoute
   AppPcpTvRoute: typeof AppPcpTvRoute
@@ -318,6 +338,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppLiderDashboardRoute: AppLiderDashboardRoute,
   AppPcpDashboardRoute: AppPcpDashboardRoute,
   AppPcpDesviosRoute: AppPcpDesviosRoute,
+  AppPcpItensRoute: AppPcpItensRoute,
   AppPcpMetasRoute: AppPcpMetasRoute,
   AppPcpRelatoriosRoute: AppPcpRelatoriosRoute,
   AppPcpTvRoute: AppPcpTvRoute,

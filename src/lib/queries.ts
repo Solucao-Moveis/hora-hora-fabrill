@@ -406,11 +406,76 @@ export type AreaDayItem = {
   id: string;
   area_id: string;
   day: string;
-  item_name: string;
+  item_id: string | null;
   start_slot: number;
   end_slot: number;
 };
-export type AreaDayItemInput = { item_name: string; start_slot: number; end_slot: number };
+export type AreaDayItemInput = { item_id: string; start_slot: number; end_slot: number };
+
+/** Item do cadastro (fabrill.items). code_key = chave sem duplicata (ver itemKey). */
+export type Item = { id: string; code: string; description: string | null; code_key: string };
+
+/**
+ * Chave para comparar itens: ignora maiúscula, espaço, traço, acento e zero à esquerda.
+ * CJA-01, cja 1, Cja-001 → "cja1". Igual à fabrill.item_key do banco.
+ */
+export function itemKey(code: string): string {
+  return code
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]/g, "")
+    .replace(/(^|[^0-9])0+(?=[0-9])/g, "$1");
+}
+
+export async function fetchItems(): Promise<Item[]> {
+  const { data, error } = await supabase
+    .from("items")
+    .select("id, code, description, code_key")
+    .order("code");
+  if (error) throw error;
+  return (data ?? []) as Item[];
+}
+
+function erroItem(e: { code?: string; message?: string }): Error {
+  if (e.code === "23505") return new Error("Já existe um item com esse código (mesmo escrito de outro jeito).");
+  return new Error(e.message ?? "Erro ao salvar item");
+}
+
+export async function createItem(code: string, description: string | null): Promise<Item> {
+  const { data, error } = await supabase
+    .from("items")
+    .insert({ code: code.trim(), description: description?.trim() || null })
+    .select("id, code, description, code_key")
+    .single();
+  if (error) throw erroItem(error);
+  return data as Item;
+}
+
+export async function updateItem(id: string, code: string, description: string | null) {
+  const { error } = await supabase
+    .from("items")
+    .update({ code: code.trim(), description: description?.trim() || null })
+    .eq("id", id);
+  if (error) throw erroItem(error);
+}
+
+/** Junta o item "de" no item "para" (só admin). Devolve quantos lançamentos mudaram. */
+export async function mergeItems(de: string, para: string): Promise<number> {
+  const { data, error } = await supabase.rpc("merge_items", { p_de: de, p_para: para });
+  if (error) throw error;
+  return (data as number) ?? 0;
+}
+
+/** Quantas vezes cada item já foi usado nas Metas. */
+export async function fetchItemUsage(): Promise<Map<string, number>> {
+  const rows = await fetchAllPages<{ item_id: string | null }>((a, b) =>
+    supabase.from("area_day_items").select("item_id").order("id").range(a, b),
+  );
+  const m = new Map<string, number>();
+  for (const r of rows) if (r.item_id) m.set(r.item_id, (m.get(r.item_id) ?? 0) + 1);
+  return m;
+}
 
 const PAGE = 1000;
 
@@ -445,7 +510,7 @@ export async function fetchAreaDayItemsRange(from: string, to: string): Promise<
   return fetchAllPages<AreaDayItem>((a, b) =>
     supabase
       .from("area_day_items")
-      .select("id, area_id, day, item_name, start_slot, end_slot")
+      .select("id, area_id, day, item_id, start_slot, end_slot")
       .gte("day", from)
       .lte("day", to)
       .order("day")
@@ -453,22 +518,6 @@ export async function fetchAreaDayItemsRange(from: string, to: string): Promise<
       .order("id")
       .range(a, b),
   );
-}
-
-/** Nomes de item já usados (para sugerir ao digitar e não escrever o mesmo item de jeitos diferentes). */
-export async function fetchItemNames(): Promise<string[]> {
-  const { data, error } = await supabase
-    .from("area_day_items")
-    .select("item_name")
-    .order("day", { ascending: false })
-    .limit(1000);
-  if (error) throw error;
-  const seen = new Map<string, string>();
-  for (const r of (data ?? []) as { item_name: string }[]) {
-    const k = r.item_name.trim().toLowerCase();
-    if (!seen.has(k)) seen.set(k, r.item_name.trim());
-  }
-  return [...seen.values()].sort((a, b) => a.localeCompare(b, "pt-BR"));
 }
 
 /** Grava a QTD CLB do setor no dia (null = apaga). */
@@ -488,10 +537,7 @@ export async function saveAreaDayPeople(area_id: string, day: string, people: nu
 export async function saveAreaDayItems(area_id: string, day: string, items: AreaDayItemInput[]) {
   const { error: delErr } = await supabase.from("area_day_items").delete().eq("area_id", area_id).eq("day", day);
   if (delErr) throw delErr;
-  const rows = items
-    .map((i) => ({ ...i, item_name: i.item_name.trim() }))
-    .filter((i) => i.item_name.length > 0)
-    .map((i) => ({ area_id, day, ...i }));
+  const rows = items.filter((i) => !!i.item_id).map((i) => ({ area_id, day, ...i }));
   if (!rows.length) return;
   const { error } = await supabase.from("area_day_items").insert(rows);
   if (error) throw error;

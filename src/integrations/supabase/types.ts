@@ -22,7 +22,8 @@ export type Database = {
           day: string
           end_slot: number
           id: string
-          item_name: string
+          item_id: string | null
+          item_name: string | null
           start_slot: number
           updated_at: string
         }
@@ -33,7 +34,8 @@ export type Database = {
           day: string
           end_slot: number
           id?: string
-          item_name: string
+          item_id?: string | null
+          item_name?: string | null
           start_slot: number
           updated_at?: string
         }
@@ -44,8 +46,37 @@ export type Database = {
           day?: string
           end_slot?: number
           id?: string
-          item_name?: string
+          item_id?: string | null
+          item_name?: string | null
           start_slot?: number
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      items: {
+        Row: {
+          code: string
+          code_key: string
+          created_at: string
+          created_by: string | null
+          description: string | null
+          id: string
+          updated_at: string
+        }
+        Insert: {
+          code: string
+          created_at?: string
+          created_by?: string | null
+          description?: string | null
+          id?: string
+          updated_at?: string
+        }
+        Update: {
+          code?: string
+          created_at?: string
+          created_by?: string | null
+          description?: string | null
+          id?: string
           updated_at?: string
         }
         Relationships: []
@@ -605,6 +636,7 @@ export type Database = {
         Returns: boolean
       }
       is_admin: { Args: { _user_id: string }; Returns: boolean }
+      merge_items: { Args: { p_de: string; p_para: string }; Returns: number }
       is_pcp: { Args: { _user_id: string }; Returns: boolean }
       is_qualidade: { Args: { _user_id: string }; Returns: boolean }
       user_can_access_area: {

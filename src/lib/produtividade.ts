@@ -48,6 +48,8 @@ type Entrada = {
   overtimeDays: Set<string>;
   peopleByDay: Map<string, number>;
   items: AreaDayItem[];
+  /** id do item → nome para mostrar (código do cadastro). */
+  itemNames?: Map<string, string>;
 };
 
 function horasDoDia(day: string, overtime: boolean): number {
@@ -86,14 +88,13 @@ export function calcularDias({ days, machines, goals, entries, overtimeDays, peo
 }
 
 /** Produção de cada hora vai para o item que o PCP marcou naquela hora. */
-export function calcularItens({ days, machines, entries, peopleByDay, items }: Entrada): ItemProd[] {
+export function calcularItens({ days, machines, entries, peopleByDay, items, itemNames }: Entrada): ItemProd[] {
   const ids = new Set(machines.map((m) => m.id));
   const acc = new Map<string, ItemProd & { diasSet: Set<string> }>();
-  const get = (nome: string) => {
-    const k = nome.trim().toLowerCase();
+  const get = (k: string, nome: string) => {
     let it = acc.get(k);
     if (!it) {
-      it = { item: nome.trim(), produzido: 0, horas: 0, pessoaHoras: 0, produzidoComPessoas: 0, dias: 0, porHora: null, ppph: null, diasSet: new Set() };
+      it = { item: nome, produzido: 0, horas: 0, pessoaHoras: 0, produzidoComPessoas: 0, dias: 0, porHora: null, ppph: null, diasSet: new Set() };
       acc.set(k, it);
     }
     return it;
@@ -108,17 +109,17 @@ export function calcularItens({ days, machines, entries, peopleByDay, items }: E
       porSlot.set(e.hour_slot, (porSlot.get(e.hour_slot) ?? 0) + e.quantity);
     }
     for (const slot of ALL_TIME_SLOTS) {
-      const marcado = itensDia.find((i) => slot.index >= i.start_slot && slot.index <= i.end_slot);
+      const marcado = itensDia.find((i) => i.item_id && slot.index >= i.start_slot && slot.index <= i.end_slot);
       const q = porSlot.get(slot.index) ?? 0;
       if (!marcado) {
         if (q !== 0) {
-          const it = get(SEM_ITEM);
+          const it = get("__sem__", SEM_ITEM);
           it.produzido += q;
           it.diasSet.add(day);
         }
         continue;
       }
-      const it = get(marcado.item_name);
+      const it = get(marcado.item_id!, itemNames?.get(marcado.item_id!) ?? "(item removido)");
       it.produzido += q;
       it.horas += slot.minutes / 60;
       it.diasSet.add(day);

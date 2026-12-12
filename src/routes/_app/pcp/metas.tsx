@@ -15,7 +15,8 @@ import {
   deletePrototypeTask,
   fetchAreaDayPeopleRange,
   fetchAreaDayItemsRange,
-  fetchItemNames,
+  fetchItems,
+  type Item,
   saveAreaDayPeople,
   saveAreaDayItems,
   type AreaDayItemInput,
@@ -34,6 +35,7 @@ import { Lock, Save, Plus, Trash2, CheckCircle2, XCircle, AlertCircle, Users, X 
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { agruparPorSubsetor } from "@/lib/subsetores";
+import { ItemPicker } from "@/components/app/ItemPicker";
 
 export const Route = createFileRoute("/_app/pcp/metas")({
   component: MetasPage,
@@ -71,8 +73,8 @@ function MetasPage() {
     queryKey: ["area_day_items", date],
     queryFn: () => fetchAreaDayItemsRange(date, date),
   });
-  const itemNamesQ = useQuery({ queryKey: ["item_names"], queryFn: fetchItemNames });
-  const extrasErro = peopleQ.isError || itemsQ.isError;
+  const catalogoQ = useQuery({ queryKey: ["items"], queryFn: fetchItems });
+  const extrasErro = peopleQ.isError || itemsQ.isError || catalogoQ.isError;
 
   // Troca de dia: descarta o que não foi salvo de pessoas/itens
   useEffect(() => {
@@ -160,7 +162,8 @@ function MetasPage() {
           const peopleVal = pendingPeople[area.id] ?? (savedPeople !== null ? String(savedPeople) : "");
           const savedItems: AreaDayItemInput[] = (itemsQ.data ?? [])
             .filter((i) => i.area_id === area.id)
-            .map((i) => ({ item_name: i.item_name, start_slot: i.start_slot, end_slot: i.end_slot }));
+            .filter((i) => !!i.item_id)
+            .map((i) => ({ item_id: i.item_id!, start_slot: i.start_slot, end_slot: i.end_slot }));
           const itemsVal = pendingItems[area.id] ?? savedItems;
           const peoplePending = pendingPeople[area.id] !== undefined;
           const itemsPending = pendingItems[area.id] !== undefined;
@@ -192,7 +195,8 @@ function MetasPage() {
                 <ItensDoDia
                   date={date}
                   items={itemsVal}
-                  sugestoes={itemNamesQ.data ?? []}
+                  catalogo={catalogoQ.data ?? []}
+                  onCreated={() => qc.invalidateQueries({ queryKey: ["items"] })}
                   disabled={extrasErro}
                   erro={extrasErro}
                   onChange={(items) => setPendingItems((p) => ({ ...p, [area.id]: items }))}
@@ -241,6 +245,9 @@ function MetasPage() {
                         const toSave = areaMachines
                           .map((m) => ({ id: m.id, val: pending[m.id] }))
                           .filter((x) => x.val !== undefined);
+                        if (itemsPending && itemsVal.some((i) => !i.item_id)) {
+                          throw new Error("Escolha o item em todas as linhas (ou remova a linha vazia).");
+                        }
                         if (itemsPending && sobreposicao(itemsVal)) {
                           throw new Error("Dois itens estão no mesmo horário. Ajuste antes de salvar.");
                         }
@@ -269,7 +276,6 @@ function MetasPage() {
                         await Promise.all([
                           qc.invalidateQueries({ queryKey: ["area_day_people", date] }),
                           qc.invalidateQueries({ queryKey: ["area_day_items", date] }),
-                          qc.invalidateQueries({ queryKey: ["item_names"] }),
                         ]);
                         setPending((p) => {
                           const next = { ...p };
@@ -305,32 +311,33 @@ function MetasPage() {
 
 /** Algum item cruza o horário de outro? */
 function sobreposicao(items: AreaDayItemInput[]): boolean {
-  const v = items.filter((i) => i.item_name.trim());
+  const v = items.filter((i) => i.item_id);
   return v.some((a, i) => v.some((b, j) => i < j && a.start_slot <= b.end_slot && b.start_slot <= a.end_slot));
 }
 
 function ItensDoDia({
   date,
   items,
-  sugestoes,
+  catalogo,
+  onCreated,
   disabled,
   erro,
   onChange,
 }: {
   date: string;
   items: AreaDayItemInput[];
-  sugestoes: string[];
+  catalogo: Item[];
+  onCreated: (item: Item) => void;
   disabled: boolean;
   erro: boolean;
   onChange: (items: AreaDayItemInput[]) => void;
 }) {
   const slots: TimeSlot[] = getApontamentoSlots(date);
   const ultimoNormal = getGoalTimeSlots(false, date).at(-1)?.index ?? slots.at(-1)!.index;
-  const listId = `itens-sugestoes-${date}`;
   const cruzados = new Set<number>();
   items.forEach((a, i) =>
     items.forEach((b, j) => {
-      if (i !== j && a.item_name.trim() && b.item_name.trim() && a.start_slot <= b.end_slot && b.start_slot <= a.end_slot) {
+      if (i !== j && a.item_id && b.item_id && a.start_slot <= b.end_slot && b.start_slot <= a.end_slot) {
         cruzados.add(i);
         cruzados.add(j);
       }
@@ -343,23 +350,17 @@ function ItensDoDia({
     <div className="col-span-full space-y-2 rounded-lg border border-dashed bg-muted/20 p-3">
       <div className="flex items-center justify-between">
         <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Itens do dia</span>
-        {erro && <span className="text-[11px] text-destructive">Indisponível: falta rodar o SQL de pessoas e itens.</span>}
+        {erro && <span className="text-[11px] text-destructive">Indisponível: falta rodar o SQL do cadastro de itens.</span>}
       </div>
-      <datalist id={listId}>
-        {sugestoes.map((n) => (
-          <option key={n} value={n} />
-        ))}
-      </datalist>
       {items.map((it, i) => (
         <div key={i} className="flex flex-wrap items-center gap-2">
-          <Input
-            list={listId}
-            value={it.item_name}
+          <ItemPicker
+            items={catalogo}
+            value={it.item_id || null}
             disabled={disabled}
-            maxLength={120}
-            placeholder="Nome do item (ex.: CJA-06B)"
-            onChange={(e) => set(i, { item_name: e.target.value })}
-            className={cn("h-9 min-w-[180px] flex-1 bg-card", cruzados.has(i) && "border-destructive")}
+            invalid={cruzados.has(i)}
+            onChange={(id) => set(i, { item_id: id })}
+            onCreated={onCreated}
           />
           <span className="text-xs text-muted-foreground">das</span>
           <SlotSelect
@@ -400,7 +401,7 @@ function ItensDoDia({
         onClick={() => {
           const ultimo = items.at(-1);
           const inicio = ultimo ? Math.min(ultimo.end_slot + 1, slots.at(-1)!.index) : slots[0].index;
-          onChange([...items, { item_name: "", start_slot: inicio, end_slot: Math.max(inicio, ultimoNormal) }]);
+          onChange([...items, { item_id: "", start_slot: inicio, end_slot: Math.max(inicio, ultimoNormal) }]);
         }}
       >
         <Plus className="h-3.5 w-3.5" /> Adicionar item

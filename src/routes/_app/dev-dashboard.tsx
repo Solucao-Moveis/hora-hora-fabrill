@@ -22,6 +22,7 @@ import {
   fetchOvertimeRange,
   fetchAreaDayPeopleRange,
   fetchAreaDayItemsRange,
+  fetchItems,
 } from "@/lib/queries";
 import { todayIso } from "@/lib/time-slots";
 import {
@@ -96,20 +97,21 @@ function DevDashboardPage() {
     queryKey: ["dev-dashboard", areaId, histFrom, to, machineIds],
     enabled: !!areaId && machinesQ.isSuccess,
     queryFn: async () => {
-      const [goals, entries, overtimeDays, people, items] = await Promise.all([
+      const [goals, entries, overtimeDays, people, items, catalogo] = await Promise.all([
         fetchGoalsRangeAll(histFrom, to, machineIds),
         fetchEntriesRangeAll(histFrom, to, machineIds),
         fetchOvertimeRange(histFrom, to),
         fetchAreaDayPeopleRange(histFrom, to),
         fetchAreaDayItemsRange(histFrom, to),
+        fetchItems(),
       ]);
-      return { goals, entries, overtimeDays, people, items };
+      return { goals, entries, overtimeDays, people, items, catalogo };
     },
   });
 
   const calc = useMemo(() => {
     if (!dadosQ.data || !machinesQ.data || !areaId) return null;
-    const { goals, entries, overtimeDays, people, items } = dadosQ.data;
+    const { goals, entries, overtimeDays, people, items, catalogo } = dadosQ.data;
     const peopleByDay = new Map(people.filter((p) => p.area_id === areaId).map((p) => [p.day, p.people]));
     const base = {
       machines: machinesQ.data,
@@ -118,6 +120,7 @@ function DevDashboardPage() {
       overtimeDays,
       peopleByDay,
       items: items.filter((i) => i.area_id === areaId),
+      itemNames: new Map(catalogo.map((c) => [c.id, c.description ? `${c.code} · ${c.description}` : c.code])),
     };
     const temDado = (d: DiaProd) => d.meta > 0 || d.produzido !== 0;
     const dias = calcularDias({ ...base, days: listDays(from, to) }).filter(temDado);
