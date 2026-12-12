@@ -64,12 +64,20 @@ const fmtDia = (iso: string) => `${DIA_SEMANA[parseIso(iso).getDay()]} ${iso.sli
 function DevDashboardPage() {
   const { isPcp, isAdmin, isLider, areas: minhasAreas } = useAuth();
   const fullAccess = isPcp || isAdmin;
-  const [periodo, setPeriodo] = useState<Periodo>("semana");
+  const [periodo, setPeriodo] = useState<Periodo | "datas">("semana");
   const [areaEscolhida, setAreaEscolhida] = useState<string | null>(null);
   // Setor por estação (ex.: Montagem): "todas" ou o id de uma estação
   const [estacao, setEstacao] = useState<string>("todas");
   const hoje = todayIso();
-  const { from, to } = rangeDoPeriodo(periodo, hoje);
+  // Período escolhido nas datas: começa igual a "Este mês"
+  const [datas, setDatas] = useState(() => rangeDoPeriodo("mes", hoje));
+  const datasOk = datas.from && datas.to && datas.from <= datas.to && datas.to <= hoje;
+  const { from, to } =
+    periodo === "datas"
+      ? datasOk
+        ? datas
+        : rangeDoPeriodo("mes", hoje)
+      : rangeDoPeriodo(periodo, hoje);
   const histFrom = [from, addDays(to, -(DIAS_HISTORICO - 1))].sort()[0];
 
   const areasQ = useQuery({ queryKey: ["areas"], queryFn: fetchAreas });
@@ -209,7 +217,38 @@ function DevDashboardPage() {
                 {p.label}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() => setPeriodo("datas")}
+              className={cn(
+                "rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
+                periodo === "datas" ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              Escolher datas
+            </button>
           </div>
+          {periodo === "datas" && (
+            <div className="flex items-center gap-2 rounded-lg border bg-card px-2 py-1">
+              <span className="text-xs text-muted-foreground">de</span>
+              <input
+                type="date"
+                value={datas.from}
+                max={hoje}
+                onChange={(e) => setDatas((d) => ({ ...d, from: e.target.value }))}
+                className="h-7 rounded-md bg-transparent px-1 text-sm font-medium outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              />
+              <span className="text-xs text-muted-foreground">até</span>
+              <input
+                type="date"
+                value={datas.to}
+                max={hoje}
+                onChange={(e) => setDatas((d) => ({ ...d, to: e.target.value }))}
+                className="h-7 rounded-md bg-transparent px-1 text-sm font-medium outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              />
+              {!datasOk && <span className="text-xs text-destructive">datas inválidas</span>}
+            </div>
+          )}
         </div>
       </div>
 
