@@ -12,7 +12,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { AlertTriangle, CheckCircle2, FlaskConical, Users, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Clock, FlaskConical, Users, XCircle } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import {
   fetchAreas,
@@ -139,15 +139,16 @@ function DevDashboardPage() {
     };
     const temDado = (d: DiaProd) => d.meta > 0 || d.produzido !== 0;
     const dias = calcularDias({ ...base, days: listDays(from, to) }).filter(temDado);
-    const historico = calcularDias({ ...base, days: listDays(histFrom, to) }).filter(temDado);
-    const resumo = resumir(dias);
+    // hoje ainda não acabou: fica fora do histórico e das contas do período
+    const historico = calcularDias({ ...base, days: listDays(histFrom, to) }).filter((d) => temDado(d) && d.day !== hoje);
+    const resumo = resumir(dias, hoje);
     return {
       dias,
       resumo,
       itens: calcularItens({ ...base, days: listDays(from, to) }),
       previsao: prever(historico, resumo.mediaMeta),
     };
-  }, [dadosQ.data, machinesQ.data, areaId, estacaoId, from, to, histFrom]);
+  }, [dadosQ.data, machinesQ.data, areaId, estacaoId, from, to, histFrom, hoje]);
 
   return (
     <div className="space-y-5">
@@ -263,7 +264,7 @@ function DevDashboardPage() {
           <CardContent className="py-10 text-center text-sm text-muted-foreground">Carregando…</CardContent>
         </Card>
       ) : (
-        <Conteudo calc={calc} />
+        <Conteudo calc={calc} hoje={hoje} />
       )}
     </div>
   );
@@ -276,8 +277,9 @@ type Calc = {
   previsao: ReturnType<typeof prever>;
 };
 
-function Conteudo({ calc }: { calc: Calc }) {
+function Conteudo({ calc, hoje }: { calc: Calc; hoje: string }) {
   const { dias, resumo, itens, previsao } = calc;
+  const real = resumo.realidade;
   const pctBatida = resumo.diasComMeta ? resumo.diasBatidos / resumo.diasComMeta : 0;
 
   if (!dias.length) {
@@ -294,7 +296,16 @@ function Conteudo({ calc }: { calc: Calc }) {
     <>
       {/* 4 números do topo */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Kpi titulo="Produzido" valor={fmtInt(resumo.produzido)} rodape={`meta ${fmtInt(resumo.metaTotal)}`} />
+        <Kpi
+          titulo="Produzido"
+          valor={fmtInt(resumo.produzido)}
+          rodape={
+            <>
+              meta {fmtInt(resumo.metaTotal)}
+              {resumo.emAndamento && <span className="block">hoje ainda em andamento, fora da conta</span>}
+            </>
+          }
+        />
         <Kpi
           titulo="Meta batida"
           valor={
@@ -333,6 +344,32 @@ function Conteudo({ calc }: { calc: Calc }) {
         />
       </div>
 
+      {/* Meta fora da realidade */}
+      {real?.fora && (
+        <div className="flex gap-3 rounded-xl border border-warning/60 bg-warning/10 p-4">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-warning/25 text-warning-foreground">
+            <AlertTriangle className="h-4 w-4" />
+          </div>
+          <div className="space-y-1 text-sm">
+            <p className="font-semibold">Meta fora da realidade</p>
+            <p className="text-muted-foreground">
+              Bateu a meta em <strong className="text-foreground">{resumo.diasBatidos} de {resumo.diasComMeta} dias</strong>.
+              A produção média foi <strong className="text-foreground">{fmtInt(resumo.mediaProduzido!)}</strong> por dia,{" "}
+              <strong className="text-foreground">{Math.round(real.pctDaMeta * 100)}% da meta</strong> média de{" "}
+              {fmtInt(resumo.mediaMeta!)}. Pelo que o setor vem fazendo, uma meta alcançável fica perto de{" "}
+              <strong className="text-foreground">{fmtInt(real.metaAlcancavel)} por dia</strong>.
+            </p>
+            {real.pessoasNecessarias !== null && resumo.mediaPessoas !== null && (
+              <p className="text-muted-foreground">
+                Para {fmtInt(resumo.mediaMeta!)} no ritmo atual, precisaria de umas{" "}
+                <strong className="text-foreground">{real.pessoasNecessarias} pessoas</strong>. Hoje a média é{" "}
+                {fmtDec(resumo.mediaPessoas)}.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Gráfico */}
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-2">
@@ -344,13 +381,18 @@ function Conteudo({ calc }: { calc: Calc }) {
             <span className="flex items-center gap-1.5">
               <span className="h-2.5 w-2.5 rounded-sm bg-primary/35" /> Produzido (não bateu)
             </span>
+            {resumo.emAndamento && (
+              <span className="flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm bg-muted-foreground/30" /> Hoje (em andamento)
+              </span>
+            )}
             <span className="flex items-center gap-1.5">
               <span className="h-0.5 w-4 rounded bg-foreground/70" /> Meta
             </span>
           </div>
         </CardHeader>
         <CardContent>
-          <GraficoDias dias={dias} />
+          <GraficoDias dias={dias} hoje={hoje} />
         </CardContent>
       </Card>
 
@@ -378,11 +420,16 @@ function Conteudo({ calc }: { calc: Calc }) {
                   <td className="py-2 font-medium capitalize">
                     {fmtDia(d.day)}
                     {d.overtime && <span className="ml-1.5 text-[10px] font-semibold text-primary">H.EXTRA</span>}
+                    {d.day === hoje && (
+                      <span className="ml-1.5 text-[10px] font-semibold uppercase text-muted-foreground">em andamento</span>
+                    )}
                   </td>
                   <td className="py-2 text-right tabular-nums">{d.meta > 0 ? fmtInt(d.meta) : "—"}</td>
                   <td className="py-2 text-right font-semibold tabular-nums">{fmtInt(d.produzido)}</td>
                   <td className="py-2 text-center">
-                    {d.bateu === null ? (
+                    {d.day === hoje ? (
+                      <Clock className="mx-auto h-4 w-4 text-muted-foreground" aria-label="em andamento" />
+                    ) : d.bateu === null ? (
                       <span className="text-muted-foreground">—</span>
                     ) : d.bateu ? (
                       <CheckCircle2 className="mx-auto h-4 w-4 text-success" aria-label="bateu" />
@@ -505,12 +552,13 @@ function Kpi({ titulo, valor, rodape }: { titulo: string; valor: ReactNode; roda
   );
 }
 
-function GraficoDias({ dias }: { dias: DiaProd[] }) {
+function GraficoDias({ dias, hoje }: { dias: DiaProd[]; hoje: string }) {
   const data = dias.map((d) => ({
     dia: fmtDia(d.day),
     produzido: d.produzido,
     meta: d.meta > 0 ? d.meta : null,
     bateu: d.bateu,
+    emAndamento: d.day === hoje,
   }));
   return (
     <div className="h-64 w-full">
@@ -539,8 +587,12 @@ function GraficoDias({ dias }: { dias: DiaProd[] }) {
                   <p>
                     Meta: <strong className="tabular-nums">{p.meta !== null ? fmtInt(p.meta) : "—"}</strong>
                   </p>
-                  {p.bateu !== null && (
-                    <p className={p.bateu ? "text-success" : "text-destructive"}>{p.bateu ? "Bateu a meta" : "Não bateu"}</p>
+                  {p.emAndamento ? (
+                    <p className="text-muted-foreground">Em andamento (o dia ainda não acabou)</p>
+                  ) : (
+                    p.bateu !== null && (
+                      <p className={p.bateu ? "text-success" : "text-destructive"}>{p.bateu ? "Bateu a meta" : "Não bateu"}</p>
+                    )
                   )}
                 </div>
               );
@@ -548,7 +600,11 @@ function GraficoDias({ dias }: { dias: DiaProd[] }) {
           />
           <Bar dataKey="produzido" radius={[4, 4, 0, 0]} maxBarSize={44}>
             {data.map((d) => (
-              <Cell key={d.dia} fill="var(--primary)" fillOpacity={d.bateu === false ? 0.35 : 1} />
+              <Cell
+                key={d.dia}
+                fill={d.emAndamento ? "var(--muted-foreground)" : "var(--primary)"}
+                fillOpacity={d.emAndamento ? 0.3 : d.bateu === false ? 0.35 : 1}
+              />
             ))}
           </Bar>
           <Line

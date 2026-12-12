@@ -185,6 +185,24 @@ export function calcularItens({ days, machines, entries, people, items, itemName
     });
 }
 
+/** Meta fora da realidade: batida em menos de 30% dos dias E média produzida abaixo de 80% da meta. */
+export const LIMITE_DIAS_BATIDOS = 0.3;
+export const LIMITE_PCT_META = 0.8;
+/** Mínimo de dias fechados com meta para julgar a meta. */
+export const MIN_DIAS_REALIDADE = 3;
+
+export type Realidade = {
+  fora: boolean;
+  /** Parte dos dias em que bateu (0 a 1). */
+  pctDiasBatidos: number;
+  /** Média produzida ÷ média da meta (0 a 1+). */
+  pctDaMeta: number;
+  /** Meta que o histórico do período sustenta (média produzida, de 10 em 10). */
+  metaAlcancavel: number;
+  /** Pessoas que a meta média pediria no ritmo do período (só com QTD CLB). */
+  pessoasNecessarias: number | null;
+};
+
 export type Resumo = {
   diasComMeta: number;
   diasBatidos: number;
@@ -197,23 +215,51 @@ export type Resumo = {
   ppph: number | null;
   /** Dias em que os 2 jeitos de somar a meta deram diferente. */
   diasMetaErrada: DiaProd[];
+  /** O dia de hoje, que ainda não acabou: aparece, mas não entra nas contas. */
+  emAndamento: DiaProd | null;
+  /** null = ainda poucos dias para julgar a meta. */
+  realidade: Realidade | null;
 };
 
-export function resumir(dias: DiaProd[]): Resumo {
-  const comMeta = dias.filter((d) => d.meta > 0);
-  const comPessoas = dias.filter((d) => d.pessoas && d.pessoas > 0 && d.produzido > 0);
+/** Resumo do período. O dia de hoje (em andamento) fica fora das contas. */
+export function resumir(dias: DiaProd[], hoje?: string): Resumo {
+  const fechados = dias.filter((d) => d.day !== hoje);
+  const comMeta = fechados.filter((d) => d.meta > 0);
+  const comPessoas = fechados.filter((d) => d.pessoas && d.pessoas > 0 && d.produzido > 0);
   const pessoaHoras = comPessoas.reduce((s, d) => s + d.pessoas! * d.horas, 0);
   const prodComPessoas = comPessoas.reduce((s, d) => s + d.produzido, 0);
+  const diasBatidos = comMeta.filter((d) => d.bateu).length;
+  const mediaProduzido = comMeta.length ? comMeta.reduce((s, d) => s + d.produzido, 0) / comMeta.length : null;
+  const mediaMeta = comMeta.length ? comMeta.reduce((s, d) => s + d.meta, 0) / comMeta.length : null;
+  const mediaPessoas = comPessoas.length ? comPessoas.reduce((s, d) => s + d.pessoas!, 0) / comPessoas.length : null;
+  const ppph = pessoaHoras > 0 ? prodComPessoas / pessoaHoras : null;
+
+  let realidade: Realidade | null = null;
+  if (comMeta.length >= MIN_DIAS_REALIDADE && mediaMeta && mediaProduzido !== null) {
+    const pctDiasBatidos = diasBatidos / comMeta.length;
+    const pctDaMeta = mediaProduzido / mediaMeta;
+    const horasMedias = comPessoas.length ? comPessoas.reduce((s, d) => s + d.horas, 0) / comPessoas.length : 0;
+    realidade = {
+      fora: pctDiasBatidos < LIMITE_DIAS_BATIDOS && pctDaMeta < LIMITE_PCT_META,
+      pctDiasBatidos,
+      pctDaMeta,
+      metaAlcancavel: Math.round(mediaProduzido / 10) * 10,
+      pessoasNecessarias: ppph && horasMedias ? Math.ceil(mediaMeta / (ppph * horasMedias)) : null,
+    };
+  }
+
   return {
     diasComMeta: comMeta.length,
-    diasBatidos: comMeta.filter((d) => d.bateu).length,
-    produzido: dias.reduce((s, d) => s + d.produzido, 0),
+    diasBatidos,
+    produzido: fechados.reduce((s, d) => s + d.produzido, 0),
     metaTotal: comMeta.reduce((s, d) => s + d.meta, 0),
-    mediaProduzido: comMeta.length ? comMeta.reduce((s, d) => s + d.produzido, 0) / comMeta.length : null,
-    mediaMeta: comMeta.length ? comMeta.reduce((s, d) => s + d.meta, 0) / comMeta.length : null,
-    mediaPessoas: comPessoas.length ? comPessoas.reduce((s, d) => s + d.pessoas!, 0) / comPessoas.length : null,
-    ppph: pessoaHoras > 0 ? prodComPessoas / pessoaHoras : null,
+    mediaProduzido,
+    mediaMeta,
+    mediaPessoas,
+    ppph,
     diasMetaErrada: comMeta.filter((d) => Math.abs(d.meta - d.metaPorHora) > 0.5),
+    emAndamento: dias.find((d) => d.day === hoje) ?? null,
+    realidade,
   };
 }
 
