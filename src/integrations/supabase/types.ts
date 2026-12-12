@@ -22,6 +22,7 @@ export type Database = {
           day: string
           end_slot: number
           id: string
+          machine_id: string | null
           item_id: string | null
           item_name: string | null
           start_slot: number
@@ -34,6 +35,7 @@ export type Database = {
           day: string
           end_slot: number
           id?: string
+          machine_id?: string | null
           item_id?: string | null
           item_name?: string | null
           start_slot: number
@@ -46,6 +48,7 @@ export type Database = {
           day?: string
           end_slot?: number
           id?: string
+          machine_id?: string | null
           item_id?: string | null
           item_name?: string | null
           start_slot?: number
@@ -88,6 +91,7 @@ export type Database = {
           created_by: string | null
           day: string
           id: string
+          machine_id: string | null
           people: number
           updated_at: string
         }
@@ -97,6 +101,7 @@ export type Database = {
           created_by?: string | null
           day: string
           id?: string
+          machine_id?: string | null
           people: number
           updated_at?: string
         }
@@ -106,6 +111,7 @@ export type Database = {
           created_by?: string | null
           day?: string
           id?: string
+          machine_id?: string | null
           people?: number
           updated_at?: string
         }
@@ -117,6 +123,7 @@ export type Database = {
           id: string
           mode: string
           name: string
+          por_posto: boolean
           slug: string
           sort_order: number
         }
@@ -125,6 +132,7 @@ export type Database = {
           id?: string
           mode?: string
           name: string
+          por_posto?: boolean
           slug: string
           sort_order?: number
         }
@@ -133,6 +141,7 @@ export type Database = {
           id?: string
           mode?: string
           name?: string
+          por_posto?: boolean
           slug?: string
           sort_order?: number
         }

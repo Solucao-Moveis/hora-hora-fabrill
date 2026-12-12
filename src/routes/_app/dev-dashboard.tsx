@@ -66,6 +66,8 @@ function DevDashboardPage() {
   const fullAccess = isPcp || isAdmin;
   const [periodo, setPeriodo] = useState<Periodo>("semana");
   const [areaEscolhida, setAreaEscolhida] = useState<string | null>(null);
+  // Setor por estação (ex.: Montagem): "todas" ou o id de uma estação
+  const [estacao, setEstacao] = useState<string>("todas");
   const hoje = todayIso();
   const { from, to } = rangeDoPeriodo(periodo, hoje);
   const histFrom = [from, addDays(to, -(DIAS_HISTORICO - 1))].sort()[0];
@@ -109,16 +111,21 @@ function DevDashboardPage() {
     },
   });
 
+  const estacoes = area?.por_posto ? (machinesQ.data ?? []) : [];
+  const estacaoId = estacoes.some((m) => m.id === estacao) ? estacao : null;
+  const estacaoNome = estacoes.find((m) => m.id === estacaoId)?.name;
+
   const calc = useMemo(() => {
     if (!dadosQ.data || !machinesQ.data || !areaId) return null;
     const { goals, entries, overtimeDays, people, items, catalogo } = dadosQ.data;
-    const peopleByDay = new Map(people.filter((p) => p.area_id === areaId).map((p) => [p.day, p.people]));
+    const todas = machinesQ.data;
+    const machines = estacaoId ? todas.filter((m) => m.id === estacaoId) : todas;
     const base = {
-      machines: machinesQ.data,
+      machines,
       goals,
       entries,
       overtimeDays,
-      peopleByDay,
+      people: people.filter((p) => p.area_id === areaId),
       items: items.filter((i) => i.area_id === areaId),
       itemNames: new Map(catalogo.map((c) => [c.id, c.description ? `${c.code} · ${c.description}` : c.code])),
     };
@@ -132,7 +139,7 @@ function DevDashboardPage() {
       itens: calcularItens({ ...base, days: listDays(from, to) }),
       previsao: prever(historico, resumo.mediaMeta),
     };
-  }, [dadosQ.data, machinesQ.data, areaId, from, to, histFrom]);
+  }, [dadosQ.data, machinesQ.data, areaId, estacaoId, from, to, histFrom]);
 
   return (
     <div className="space-y-5">
@@ -150,11 +157,18 @@ function DevDashboardPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Produtividade</h1>
           <p className="text-sm text-muted-foreground">
-            {area?.name ?? "—"} · {fmtDia(from)} a {fmtDia(to)}
+            {area?.name ?? "—"}
+            {estacaoNome ? ` · ${estacaoNome}` : ""} · {fmtDia(from)} a {fmtDia(to)}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Select value={areaId ?? undefined} onValueChange={setAreaEscolhida}>
+          <Select
+            value={areaId ?? undefined}
+            onValueChange={(v) => {
+              setAreaEscolhida(v);
+              setEstacao("todas");
+            }}
+          >
             <SelectTrigger className="h-9 w-[180px]">
               <SelectValue placeholder="Setor" />
             </SelectTrigger>
@@ -166,6 +180,21 @@ function DevDashboardPage() {
               ))}
             </SelectContent>
           </Select>
+          {estacoes.length > 0 && (
+            <Select value={estacaoId ?? "todas"} onValueChange={setEstacao}>
+              <SelectTrigger className="h-9 w-[230px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="todas">Todas as estações</SelectItem>
+                {estacoes.map((m) => (
+                  <SelectItem key={m.id} value={m.id}>
+                    {m.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
           <div className="inline-flex rounded-lg border bg-card p-0.5">
             {PERIODOS.map((p) => (
               <button

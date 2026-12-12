@@ -40,13 +40,17 @@ export type ItemProd = {
   ppph: number | null;
 };
 
+/** QTD CLB de um dia: machine_id vazio = setor todo; preenchido = estação. */
+export type PessoasDia = { day: string; machine_id: string | null; people: number };
+
 type Entrada = {
   days: string[];
+  /** Estações consideradas (o setor todo ou só uma estação). */
   machines: Machine[];
   goals: Goal[];
   entries: Entry[];
   overtimeDays: Set<string>;
-  peopleByDay: Map<string, number>;
+  people: PessoasDia[];
   items: AreaDayItem[];
   /** id do item → nome para mostrar (código do cadastro). */
   itemNames?: Map<string, string>;
@@ -56,7 +60,18 @@ function horasDoDia(day: string, overtime: boolean): number {
   return getGoalTimeSlots(overtime, day).reduce((s, t) => s + t.minutes, 0) / 60;
 }
 
-export function calcularDias({ days, machines, goals, entries, overtimeDays, peopleByDay }: Entrada): DiaProd[] {
+/**
+ * Pessoas no dia para as estações escolhidas: soma a QTD CLB das estações
+ * (setor por estação, ex.: Montagem). Se não houver por estação, usa a do setor.
+ */
+export function pessoasDoDia(day: string, ids: Set<string>, people: PessoasDia[]): number | null {
+  const doDia = people.filter((p) => p.day === day);
+  const porEstacao = doDia.filter((p) => p.machine_id && ids.has(p.machine_id));
+  if (porEstacao.length) return porEstacao.reduce((s, p) => s + p.people, 0);
+  return doDia.find((p) => !p.machine_id)?.people ?? null;
+}
+
+export function calcularDias({ days, machines, goals, entries, overtimeDays, people }: Entrada): DiaProd[] {
   const ids = new Set(machines.map((m) => m.id));
   return days.map((day) => {
     const overtime = overtimeDays.has(day);
@@ -71,7 +86,7 @@ export function calcularDias({ days, machines, goals, entries, overtimeDays, peo
       .filter((e) => e.entry_date === day && ids.has(e.machine_id))
       .reduce((s, e) => s + e.quantity, 0);
     const horas = horasDoDia(day, overtime);
-    const pessoas = peopleByDay.get(day) ?? null;
+    const pessoas = pessoasDoDia(day, ids, people);
     const ppph = pessoas && pessoas > 0 && horas > 0 && produzido > 0 ? produzido / (pessoas * horas) : null;
     return {
       day,
@@ -87,51 +102,77 @@ export function calcularDias({ days, machines, goals, entries, overtimeDays, peo
   });
 }
 
-/** Produção de cada hora vai para o item que o PCP marcou naquela hora. */
-export function calcularItens({ days, machines, entries, peopleByDay, items, itemNames }: Entrada): ItemProd[] {
+/**
+ * Produção de cada hora vai para o item que o PCP marcou naquela hora.
+ * Item de estação vale só para a produção dela; item do setor vale para todas.
+ * Pessoas do item: as da estação (item de estação) ou as do setor (item do setor).
+ */
+export function calcularItens({ days, machines, entries, people, items, itemNames }: Entrada): ItemProd[] {
   const ids = new Set(machines.map((m) => m.id));
-  const acc = new Map<string, ItemProd & { diasSet: Set<string> }>();
+  const acc = new Map<string, ItemProd & { diasSet: Set<string>; horasVistas: Set<string> }>();
   const get = (k: string, nome: string) => {
     let it = acc.get(k);
     if (!it) {
-      it = { item: nome, produzido: 0, horas: 0, pessoaHoras: 0, produzidoComPessoas: 0, dias: 0, porHora: null, ppph: null, diasSet: new Set() };
+      it = {
+        item: nome,
+        produzido: 0,
+        horas: 0,
+        pessoaHoras: 0,
+        produzidoComPessoas: 0,
+        dias: 0,
+        porHora: null,
+        ppph: null,
+        diasSet: new Set(),
+        horasVistas: new Set(),
+      };
       acc.set(k, it);
     }
     return it;
   };
 
   for (const day of days) {
-    const itensDia = items.filter((i) => i.day === day);
-    const pessoas = peopleByDay.get(day) ?? null;
-    const porSlot = new Map<number, number>();
+    const itensDia = items.filter((i) => i.day === day && i.item_id);
+    const pessoasSetor = pessoasDoDia(day, ids, people);
+    const qtd = new Map<string, number>(); // "machine|slot" → peças
     for (const e of entries) {
       if (e.entry_date !== day || !ids.has(e.machine_id)) continue;
-      porSlot.set(e.hour_slot, (porSlot.get(e.hour_slot) ?? 0) + e.quantity);
+      const k = `${e.machine_id}|${e.hour_slot}`;
+      qtd.set(k, (qtd.get(k) ?? 0) + e.quantity);
     }
-    for (const slot of ALL_TIME_SLOTS) {
-      const marcado = itensDia.find((i) => i.item_id && slot.index >= i.start_slot && slot.index <= i.end_slot);
-      const q = porSlot.get(slot.index) ?? 0;
-      if (!marcado) {
-        if (q !== 0) {
-          const it = get("__sem__", SEM_ITEM);
-          it.produzido += q;
-          it.diasSet.add(day);
+    for (const m of machines) {
+      const pessoasEstacao = pessoasDoDia(day, new Set([m.id]), people.filter((p) => p.machine_id));
+      for (const slot of ALL_TIME_SLOTS) {
+        const cobre = (i: AreaDayItem) => slot.index >= i.start_slot && slot.index <= i.end_slot;
+        const daEstacao = itensDia.find((i) => i.machine_id === m.id && cobre(i));
+        const doSetor = itensDia.find((i) => !i.machine_id && cobre(i));
+        const marcado = daEstacao ?? doSetor;
+        const q = qtd.get(`${m.id}|${slot.index}`) ?? 0;
+        if (!marcado) {
+          if (q !== 0) {
+            const it = get("__sem__", SEM_ITEM);
+            it.produzido += q;
+            it.diasSet.add(day);
+          }
+          continue;
         }
-        continue;
-      }
-      const it = get(marcado.item_id!, itemNames?.get(marcado.item_id!) ?? "(item removido)");
-      it.produzido += q;
-      it.horas += slot.minutes / 60;
-      it.diasSet.add(day);
-      if (pessoas && pessoas > 0) {
-        it.pessoaHoras += pessoas * (slot.minutes / 60);
-        it.produzidoComPessoas += q;
+        const it = get(marcado.item_id!, itemNames?.get(marcado.item_id!) ?? "(item removido)");
+        const pessoas = daEstacao ? pessoasEstacao : pessoasSetor;
+        // a hora conta uma vez por item: por estação (item de estação) ou pelo setor
+        const chaveHora = `${day}|${slot.index}|${daEstacao ? m.id : "setor"}`;
+        it.produzido += q;
+        it.diasSet.add(day);
+        if (pessoas && pessoas > 0) it.produzidoComPessoas += q;
+        if (!it.horasVistas.has(chaveHora)) {
+          it.horasVistas.add(chaveHora);
+          it.horas += slot.minutes / 60;
+          if (pessoas && pessoas > 0) it.pessoaHoras += pessoas * (slot.minutes / 60);
+        }
       }
     }
   }
 
   return [...acc.values()]
-    .map(({ diasSet, ...it }) => ({
+    .map(({ diasSet, horasVistas: _h, ...it }) => ({
       ...it,
       dias: diasSet.size,
       porHora: it.item !== SEM_ITEM && it.horas > 0 ? it.produzido / it.horas : null,

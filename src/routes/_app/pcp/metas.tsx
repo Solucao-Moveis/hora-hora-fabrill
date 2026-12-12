@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/auth-context";
 import {
@@ -48,7 +48,8 @@ function MetasPage() {
   // Local pending edits per machine — saved in batch by the sector button
   const [pending, setPending] = useState<Record<string, number>>({});
   const [savingArea, setSavingArea] = useState<string | null>(null);
-  // QTD CLB e itens do dia por setor, editados e salvos junto com as metas
+  // QTD CLB e itens do dia, editados e salvos junto com as metas.
+  // Chave "setor|estação": estação vazia = setor todo; setor por estação (Montagem) usa a estação.
   const [pendingPeople, setPendingPeople] = useState<Record<string, string>>({});
   const [pendingItems, setPendingItems] = useState<Record<string, AreaDayItemInput[]>>({});
 
@@ -158,49 +159,70 @@ function MetasPage() {
             const pendingVal = pending[m.id];
             return s + (pendingVal ?? g?.goal ?? 0);
           }, 0);
-          const savedPeople = peopleQ.data?.find((p) => p.area_id === area.id)?.people ?? null;
-          const peopleVal = pendingPeople[area.id] ?? (savedPeople !== null ? String(savedPeople) : "");
-          const savedItems: AreaDayItemInput[] = (itemsQ.data ?? [])
-            .filter((i) => i.area_id === area.id)
-            .filter((i) => !!i.item_id)
-            .map((i) => ({ item_id: i.item_id!, start_slot: i.start_slot, end_slot: i.end_slot }));
-          const itemsVal = pendingItems[area.id] ?? savedItems;
-          const peoplePending = pendingPeople[area.id] !== undefined;
-          const itemsPending = pendingItems[area.id] !== undefined;
+          // Escopos de QTD CLB/itens: o setor todo, ou cada estação (setor por estação)
+          const porPosto = !!area.por_posto;
+          const escopos: (string | null)[] = porPosto ? areaMachines.map((m) => m.id) : [null];
+          const chave = (mid: string | null) => `${area.id}|${mid ?? ""}`;
+          const peopleVal = (mid: string | null) => {
+            const k = chave(mid);
+            if (pendingPeople[k] !== undefined) return pendingPeople[k];
+            const saved = peopleQ.data?.find((p) => p.area_id === area.id && (p.machine_id ?? null) === mid);
+            return saved ? String(saved.people) : "";
+          };
+          const itemsVal = (mid: string | null): AreaDayItemInput[] =>
+            pendingItems[chave(mid)] ??
+            (itemsQ.data ?? [])
+              .filter((i) => i.area_id === area.id && (i.machine_id ?? null) === mid && !!i.item_id)
+              .map((i) => ({ item_id: i.item_id!, start_slot: i.start_slot, end_slot: i.end_slot }));
+          const totalPessoas = escopos.reduce((s, mid) => s + (Number(peopleVal(mid)) || 0), 0);
+          const algumaPessoa = escopos.some((mid) => peopleVal(mid).trim() !== "");
           const areaHasPending =
-            areaMachines.some((m) => pending[m.id] !== undefined) || peoplePending || itemsPending;
+            areaMachines.some((m) => pending[m.id] !== undefined) ||
+            escopos.some((mid) => pendingPeople[chave(mid)] !== undefined || pendingItems[chave(mid)] !== undefined);
+          const campoPessoas = (mid: string | null) => (
+            <PessoasInput
+              value={peopleVal(mid)}
+              disabled={extrasErro}
+              onChange={(v) => setPendingPeople((p) => ({ ...p, [chave(mid)]: v }))}
+            />
+          );
+          const itensDoDia = (mid: string | null) => (
+            <ItensDoDia
+              date={date}
+              items={itemsVal(mid)}
+              catalogo={catalogoQ.data ?? []}
+              onCreated={() => qc.invalidateQueries({ queryKey: ["items"] })}
+              disabled={extrasErro}
+              erro={extrasErro}
+              onChange={(items) => setPendingItems((p) => ({ ...p, [chave(mid)]: items }))}
+            />
+          );
           return (
             <Card key={area.id}>
               <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 bg-muted/40 py-3">
                 <CardTitle className="text-base">{area.name}</CardTitle>
                 <div className="flex items-center gap-2">
-                  <label className="flex h-9 items-center gap-2 rounded-lg border bg-card pl-3 pr-1">
-                    <Users className="h-3.5 w-3.5 text-muted-foreground" />
-                    <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">QTD CLB</span>
-                    <Input
-                      type="number"
-                      min={0}
-                      inputMode="numeric"
-                      value={peopleVal}
-                      disabled={extrasErro}
-                      placeholder="–"
-                      onChange={(e) => setPendingPeople((p) => ({ ...p, [area.id]: e.target.value }))}
-                      className="h-7 w-16 border-0 bg-muted/60 px-1 text-center font-bold shadow-none focus-visible:ring-1"
-                    />
-                  </label>
+                  {porPosto ? (
+                    <span className="flex h-9 items-center gap-2 rounded-lg border bg-card px-3 text-sm">
+                      <Users className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                        QTD CLB total
+                      </span>
+                      <span className="font-bold tabular-nums">{algumaPessoa ? totalPessoas : "–"}</span>
+                    </span>
+                  ) : (
+                    campoPessoas(null)
+                  )}
                   <Badge variant="secondary">Total: {areaTotal}</Badge>
                 </div>
               </CardHeader>
-              <CardContent className="grid grid-cols-1 gap-3 pt-4 sm:grid-cols-2 lg:grid-cols-3">
-                <ItensDoDia
-                  date={date}
-                  items={itemsVal}
-                  catalogo={catalogoQ.data ?? []}
-                  onCreated={() => qc.invalidateQueries({ queryKey: ["items"] })}
-                  disabled={extrasErro}
-                  erro={extrasErro}
-                  onChange={(items) => setPendingItems((p) => ({ ...p, [area.id]: items }))}
-                />
+              <CardContent
+                className={cn(
+                  "grid grid-cols-1 gap-3 pt-4",
+                  porPosto ? "lg:grid-cols-2" : "sm:grid-cols-2 lg:grid-cols-3",
+                )}
+              >
+                {!porPosto && itensDoDia(null)}
                 {agruparPorSubsetor(areaMachines).map((grupo) => (
                 <Fragment key={grupo.subsetor ?? "geral"}>
                 {grupo.subsetor && (
@@ -230,7 +252,10 @@ function MetasPage() {
                       onChange={(val) =>
                         setPending((p) => ({ ...p, [m.id]: val }))
                       }
-                    />
+                      pessoas={porPosto ? campoPessoas(m.id) : undefined}
+                    >
+                      {porPosto && itensDoDia(m.id)}
+                    </GoalInput>
                   );
                 })}
                 </Fragment>
@@ -245,32 +270,43 @@ function MetasPage() {
                         const toSave = areaMachines
                           .map((m) => ({ id: m.id, val: pending[m.id] }))
                           .filter((x) => x.val !== undefined);
-                        if (itemsPending && itemsVal.some((i) => !i.item_id)) {
-                          throw new Error("Escolha o item em todas as linhas (ou remova a linha vazia).");
+                        const pessoasPend = escopos.filter((mid) => pendingPeople[chave(mid)] !== undefined);
+                        const itensPend = escopos.filter((mid) => pendingItems[chave(mid)] !== undefined);
+                        const nomeEscopo = (mid: string | null) =>
+                          mid ? areaMachines.find((m) => m.id === mid)?.name ?? "" : area.name;
+                        const pessoasNum = new Map<string | null, number | null>();
+                        for (const mid of pessoasPend) {
+                          const raw = pendingPeople[chave(mid)].trim();
+                          const n = raw === "" ? null : Math.round(Number(raw));
+                          if (n !== null && (Number.isNaN(n) || n < 0)) throw new Error(`QTD CLB inválida em ${nomeEscopo(mid)}`);
+                          pessoasNum.set(mid, n);
                         }
-                        if (itemsPending && sobreposicao(itemsVal)) {
-                          throw new Error("Dois itens estão no mesmo horário. Ajuste antes de salvar.");
+                        for (const mid of itensPend) {
+                          const lista = pendingItems[chave(mid)];
+                          if (lista.some((i) => !i.item_id)) {
+                            throw new Error(`${nomeEscopo(mid)}: escolha o item em todas as linhas (ou remova a linha vazia).`);
+                          }
+                          if (sobreposicao(lista)) {
+                            throw new Error(`${nomeEscopo(mid)}: dois itens estão no mesmo horário. Ajuste antes de salvar.`);
+                          }
                         }
                         for (const item of toSave) {
                           await upsertGoal(item.id, date, item.val!, user!.id);
                         }
-                        if (peoplePending) {
-                          const raw = pendingPeople[area.id].trim();
-                          const n = raw === "" ? null : Math.round(Number(raw));
-                          if (n !== null && (Number.isNaN(n) || n < 0)) throw new Error("QTD CLB inválida");
-                          await saveAreaDayPeople(area.id, date, n);
+                        for (const mid of pessoasPend) {
+                          await saveAreaDayPeople(area.id, date, mid, pessoasNum.get(mid) ?? null);
                         }
-                        if (itemsPending) {
-                          await saveAreaDayItems(area.id, date, itemsVal);
+                        for (const mid of itensPend) {
+                          await saveAreaDayItems(area.id, date, mid, pendingItems[chave(mid)]);
                         }
                         setPendingPeople((p) => {
                           const next = { ...p };
-                          delete next[area.id];
+                          for (const mid of escopos) delete next[chave(mid)];
                           return next;
                         });
                         setPendingItems((p) => {
                           const next = { ...p };
-                          delete next[area.id];
+                          for (const mid of escopos) delete next[chave(mid)];
                           return next;
                         });
                         await Promise.all([
@@ -595,12 +631,18 @@ function GoalInput({
   pendingValue,
   locked,
   onChange,
+  pessoas,
+  children,
 }: {
   machineName: string;
   goal: number;
   pendingValue: number | undefined;
   locked: boolean;
   onChange: (v: number) => void;
+  /** Campo QTD CLB da estação (setor por estação). */
+  pessoas?: ReactNode;
+  /** Itens do dia da estação (setor por estação). */
+  children?: ReactNode;
 }) {
   const displayVal = pendingValue !== undefined ? String(pendingValue) : String(goal);
   const [val, setVal] = useState<string>(displayVal);
@@ -631,12 +673,42 @@ function GoalInput({
           }}
           className="h-10 text-center font-bold"
         />
+        {pessoas}
       </div>
       {locked && (
         <p className="mt-1 text-[11px] text-muted-foreground">
           Somente um administrador pode alterar uma meta já salva.
         </p>
       )}
+      {children && <div className="mt-3">{children}</div>}
     </div>
+  );
+}
+
+/** Campo QTD CLB (quantas pessoas trabalharam). Vazio = não informado. */
+function PessoasInput({
+  value,
+  disabled,
+  onChange,
+}: {
+  value: string;
+  disabled: boolean;
+  onChange: (v: string) => void;
+}) {
+  return (
+    <label className="flex h-10 shrink-0 items-center gap-2 rounded-lg border bg-card pl-3 pr-1">
+      <Users className="h-3.5 w-3.5 text-muted-foreground" />
+      <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">QTD CLB</span>
+      <Input
+        type="number"
+        min={0}
+        inputMode="numeric"
+        value={value}
+        disabled={disabled}
+        placeholder="–"
+        onChange={(e) => onChange(e.target.value)}
+        className="h-8 w-16 border-0 bg-muted/60 px-1 text-center font-bold shadow-none focus-visible:ring-1"
+      />
+    </label>
   );
 }

@@ -1,6 +1,14 @@
 import { supabase } from "@/integrations/supabase/client";
 
-export type Area = { id: string; name: string; slug: string; sort_order: number; mode: 'production' | 'tasks' };
+export type Area = {
+  id: string;
+  name: string;
+  slug: string;
+  sort_order: number;
+  mode: 'production' | 'tasks';
+  /** QTD CLB e itens do dia lançados por estação (ex.: Montagem). */
+  por_posto?: boolean;
+};
 
 export type PrototypeTask = {
   id: string;
@@ -400,13 +408,16 @@ export async function fetchLeadersByArea(): Promise<Record<string, string[]>> {
 // (erp/migracao/fabrill_setor_pessoas_itens.sql).
 // ──────────────────────────────────────────────────────────
 
-export type AreaDayPeople = { id: string; area_id: string; day: string; people: number };
+/** machine_id vazio = setor todo; preenchido = estação (setores com por_posto). */
+export type AreaDayPeople = { id: string; area_id: string; day: string; machine_id: string | null; people: number };
 /** start_slot/end_slot = índices de time-slots.ts (0 = 08h ... 10 = 19h), inclusivos. */
 export type AreaDayItem = {
   id: string;
   area_id: string;
   day: string;
   item_id: string | null;
+  /** vazio = setor todo; preenchido = só essa estação. */
+  machine_id: string | null;
   start_slot: number;
   end_slot: number;
 };
@@ -506,7 +517,7 @@ export async function fetchAreaDayPeopleRange(from: string, to: string): Promise
   return fetchAllPages<AreaDayPeople>((a, b) =>
     supabase
       .from("area_day_people")
-      .select("id, area_id, day, people")
+      .select("id, area_id, day, machine_id, people")
       .gte("day", from)
       .lte("day", to)
       .order("day")
@@ -519,7 +530,7 @@ export async function fetchAreaDayItemsRange(from: string, to: string): Promise<
   return fetchAllPages<AreaDayItem>((a, b) =>
     supabase
       .from("area_day_items")
-      .select("id, area_id, day, item_id, start_slot, end_slot")
+      .select("id, area_id, day, item_id, machine_id, start_slot, end_slot")
       .gte("day", from)
       .lte("day", to)
       .order("day")
@@ -529,24 +540,34 @@ export async function fetchAreaDayItemsRange(from: string, to: string): Promise<
   );
 }
 
-/** Grava a QTD CLB do setor no dia (null = apaga). */
-export async function saveAreaDayPeople(area_id: string, day: string, people: number | null) {
-  if (people === null) {
-    const { error } = await supabase.from("area_day_people").delete().eq("area_id", area_id).eq("day", day);
-    if (error) throw error;
-    return;
-  }
-  const { error } = await supabase
-    .from("area_day_people")
-    .upsert({ area_id, day, people }, { onConflict: "area_id,day" });
+/** Grava a QTD CLB do setor (ou da estação) no dia. null = apaga. */
+export async function saveAreaDayPeople(
+  area_id: string,
+  day: string,
+  machine_id: string | null,
+  people: number | null,
+) {
+  let del = supabase.from("area_day_people").delete().eq("area_id", area_id).eq("day", day);
+  del = machine_id ? del.eq("machine_id", machine_id) : del.is("machine_id", null);
+  const { error: delErr } = await del;
+  if (delErr) throw delErr;
+  if (people === null) return;
+  const { error } = await supabase.from("area_day_people").insert({ area_id, day, machine_id, people });
   if (error) throw error;
 }
 
-/** Troca os itens do setor no dia pela lista informada. */
-export async function saveAreaDayItems(area_id: string, day: string, items: AreaDayItemInput[]) {
-  const { error: delErr } = await supabase.from("area_day_items").delete().eq("area_id", area_id).eq("day", day);
+/** Troca os itens do setor (ou da estação) no dia pela lista informada. */
+export async function saveAreaDayItems(
+  area_id: string,
+  day: string,
+  machine_id: string | null,
+  items: AreaDayItemInput[],
+) {
+  let del = supabase.from("area_day_items").delete().eq("area_id", area_id).eq("day", day);
+  del = machine_id ? del.eq("machine_id", machine_id) : del.is("machine_id", null);
+  const { error: delErr } = await del;
   if (delErr) throw delErr;
-  const rows = items.filter((i) => !!i.item_id).map((i) => ({ area_id, day, ...i }));
+  const rows = items.filter((i) => !!i.item_id).map((i) => ({ area_id, day, machine_id, ...i }));
   if (!rows.length) return;
   const { error } = await supabase.from("area_day_items").insert(rows);
   if (error) throw error;
