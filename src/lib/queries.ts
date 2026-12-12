@@ -460,6 +460,15 @@ export async function updateItem(id: string, code: string, description: string |
   if (error) throw erroItem(error);
 }
 
+/** Apaga um item que nunca foi usado (só admin). Item já usado: o banco bloqueia; use Juntar. */
+export async function deleteItem(id: string) {
+  const { error } = await supabase.from("items").delete().eq("id", id);
+  if (error) {
+    if (error.code === "23503") throw new Error("Esse item já foi usado nas Metas. Use Juntar para passar o histórico para outro item.");
+    throw error;
+  }
+}
+
 /** Junta o item "de" no item "para" (só admin). Devolve quantos lançamentos mudaram. */
 export async function mergeItems(de: string, para: string): Promise<number> {
   const { data, error } = await supabase.rpc("merge_items", { p_de: de, p_para: para });

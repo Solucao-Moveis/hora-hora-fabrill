@@ -1,9 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { GitMerge, Package, Pencil, Search } from "lucide-react";
+import { GitMerge, Package, Pencil, Search, Trash2 } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
-import { fetchItems, fetchItemUsage, itemKey, mergeItems, updateItem, type Item } from "@/lib/queries";
+import { deleteItem, fetchItems, fetchItemUsage, itemKey, mergeItems, updateItem, type Item } from "@/lib/queries";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -103,6 +103,29 @@ function ItensPage() {
                             onClick={() => setJuntando(it)}
                           >
                             <GitMerge className="h-3.5 w-3.5" /> Juntar
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-8 text-muted-foreground hover:text-destructive"
+                            disabled={!usoQ.data || (usoQ.data.get(it.id) ?? 0) > 0}
+                            title={
+                              (usoQ.data?.get(it.id) ?? 0) > 0
+                                ? "Já foi usado nas Metas. Use Juntar para não perder o histórico."
+                                : "Apagar item"
+                            }
+                            onClick={async () => {
+                              if (!confirm(`Apagar o item ${it.code}?`)) return;
+                              try {
+                                await deleteItem(it.id);
+                                toast.success(`Item ${it.code} apagado`);
+                                atualizar();
+                              } catch (e: unknown) {
+                                toast.error((e as { message?: string }).message ?? "Erro ao apagar");
+                              }
+                            }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" /> Apagar
                           </Button>
                         </div>
                       </td>

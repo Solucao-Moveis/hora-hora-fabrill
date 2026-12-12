@@ -183,7 +183,7 @@ function MetasPage() {
                       inputMode="numeric"
                       value={peopleVal}
                       disabled={extrasErro}
-                      placeholder="0"
+                      placeholder="–"
                       onChange={(e) => setPendingPeople((p) => ({ ...p, [area.id]: e.target.value }))}
                       className="h-7 w-16 border-0 bg-muted/60 px-1 text-center font-bold shadow-none focus-visible:ring-1"
                     />
@@ -315,6 +315,35 @@ function sobreposicao(items: AreaDayItemInput[]): boolean {
   return v.some((a, i) => v.some((b, j) => i < j && a.start_slot <= b.end_slot && b.start_slot <= a.end_slot));
 }
 
+/**
+ * Linha nova sem cruzar com as outras: usa as horas livres do expediente normal
+ * (primeiro as que vêm depois do último item, senão o primeiro buraco).
+ * Se o expediente já está todo ocupado, a linha de mais de 1 hora que termina
+ * por último cede a sua última hora para a nova.
+ */
+function novaLinha(items: AreaDayItemInput[], slots: TimeSlot[], ultimoNormal: number): AreaDayItemInput[] {
+  const ocupado = (idx: number) => items.some((i) => idx >= i.start_slot && idx <= i.end_slot);
+  const fimUltimo = items.length ? Math.max(...items.map((i) => i.end_slot)) : -1;
+  const livres = slots.map((s) => s.index).filter((idx) => idx <= ultimoNormal && !ocupado(idx));
+  const inicio = livres.find((idx) => idx > fimUltimo) ?? livres[0];
+  if (inicio !== undefined) {
+    let fim = inicio;
+    while (livres.includes(fim + 1)) fim++;
+    return [...items, { item_id: "", start_slot: inicio, end_slot: fim }];
+  }
+  // dia todo ocupado: a linha de mais de 1 hora que termina por último cede a última hora
+  let k = -1;
+  items.forEach((it, j) => {
+    if (it.end_slot > it.start_slot && (k < 0 || it.end_slot > items[k].end_slot)) k = j;
+  });
+  const ult = items[k];
+  if (ult) {
+    const encolhida = items.map((it, j) => (j === k ? { ...it, end_slot: it.end_slot - 1 } : it));
+    return [...encolhida, { item_id: "", start_slot: ult.end_slot, end_slot: ult.end_slot }];
+  }
+  return [...items, { item_id: "", start_slot: fimUltimo, end_slot: fimUltimo }];
+}
+
 function ItensDoDia({
   date,
   items,
@@ -399,9 +428,7 @@ function ItensDoDia({
         className="h-8 bg-card"
         disabled={disabled}
         onClick={() => {
-          const ultimo = items.at(-1);
-          const inicio = ultimo ? Math.min(ultimo.end_slot + 1, slots.at(-1)!.index) : slots[0].index;
-          onChange([...items, { item_id: "", start_slot: inicio, end_slot: Math.max(inicio, ultimoNormal) }]);
+          onChange(novaLinha(items, slots, ultimoNormal));
         }}
       >
         <Plus className="h-3.5 w-3.5" /> Adicionar item
