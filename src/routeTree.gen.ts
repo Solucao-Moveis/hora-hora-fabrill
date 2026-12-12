@@ -14,6 +14,7 @@ import { Route as AppRouteImport } from './routes/_app'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ViewTokenRouteImport } from './routes/view.$token'
 import { Route as TvTokenRouteImport } from './routes/tv.$token'
+import { Route as AppDevDashboardRouteImport } from './routes/_app/dev-dashboard'
 import { Route as AppLiderIndexRouteImport } from './routes/_app/lider.index'
 import { Route as AppPcpUsuariosRouteImport } from './routes/_app/pcp/usuarios'
 import { Route as AppPcpTvRouteImport } from './routes/_app/pcp/tv'
@@ -46,6 +47,11 @@ const TvTokenRoute = TvTokenRouteImport.update({
   id: '/tv/$token',
   path: '/tv/$token',
   getParentRoute: () => rootRouteImport,
+} as any)
+const AppDevDashboardRoute = AppDevDashboardRouteImport.update({
+  id: '/dev-dashboard',
+  path: '/dev-dashboard',
+  getParentRoute: () => AppRoute,
 } as any)
 const AppLiderIndexRoute = AppLiderIndexRouteImport.update({
   id: '/lider/',
@@ -91,6 +97,7 @@ const AppLiderDashboardRoute = AppLiderDashboardRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
+  '/dev-dashboard': typeof AppDevDashboardRoute
   '/tv/$token': typeof TvTokenRoute
   '/view/$token': typeof ViewTokenRoute
   '/lider/dashboard': typeof AppLiderDashboardRoute
@@ -105,6 +112,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
+  '/dev-dashboard': typeof AppDevDashboardRoute
   '/tv/$token': typeof TvTokenRoute
   '/view/$token': typeof ViewTokenRoute
   '/lider/dashboard': typeof AppLiderDashboardRoute
@@ -121,6 +129,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/_app': typeof AppRouteWithChildren
   '/login': typeof LoginRoute
+  '/_app/dev-dashboard': typeof AppDevDashboardRoute
   '/tv/$token': typeof TvTokenRoute
   '/view/$token': typeof ViewTokenRoute
   '/_app/lider/dashboard': typeof AppLiderDashboardRoute
@@ -137,6 +146,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/login'
+    | '/dev-dashboard'
     | '/tv/$token'
     | '/view/$token'
     | '/lider/dashboard'
@@ -151,6 +161,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/login'
+    | '/dev-dashboard'
     | '/tv/$token'
     | '/view/$token'
     | '/lider/dashboard'
@@ -166,6 +177,7 @@ export interface FileRouteTypes {
     | '/'
     | '/_app'
     | '/login'
+    | '/_app/dev-dashboard'
     | '/tv/$token'
     | '/view/$token'
     | '/_app/lider/dashboard'
@@ -222,6 +234,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/tv/$token'
       preLoaderRoute: typeof TvTokenRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/_app/dev-dashboard': {
+      id: '/_app/dev-dashboard'
+      path: '/dev-dashboard'
+      fullPath: '/dev-dashboard'
+      preLoaderRoute: typeof AppDevDashboardRouteImport
+      parentRoute: typeof AppRoute
     }
     '/_app/lider/': {
       id: '/_app/lider/'
@@ -283,6 +302,7 @@ declare module '@tanstack/react-router' {
 }
 
 interface AppRouteChildren {
+  AppDevDashboardRoute: typeof AppDevDashboardRoute
   AppLiderDashboardRoute: typeof AppLiderDashboardRoute
   AppPcpDashboardRoute: typeof AppPcpDashboardRoute
   AppPcpDesviosRoute: typeof AppPcpDesviosRoute
@@ -294,6 +314,7 @@ interface AppRouteChildren {
 }
 
 const AppRouteChildren: AppRouteChildren = {
+  AppDevDashboardRoute: AppDevDashboardRoute,
   AppLiderDashboardRoute: AppLiderDashboardRoute,
   AppPcpDashboardRoute: AppPcpDashboardRoute,
   AppPcpDesviosRoute: AppPcpDesviosRoute,

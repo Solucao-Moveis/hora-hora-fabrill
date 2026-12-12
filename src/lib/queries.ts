@@ -394,3 +394,148 @@ export async function fetchLeadersByArea(): Promise<Record<string, string[]>> {
   });
   return byArea;
 }
+// ──────────────────────────────────────────────────────────
+// Pessoas (QTD CLB) e itens por setor/dia, informados pelo PCP nas Metas.
+// Tabelas: fabrill.area_day_people e fabrill.area_day_items
+// (erp/migracao/fabrill_setor_pessoas_itens.sql).
+// ──────────────────────────────────────────────────────────
+
+export type AreaDayPeople = { id: string; area_id: string; day: string; people: number };
+/** start_slot/end_slot = índices de time-slots.ts (0 = 08h ... 10 = 19h), inclusivos. */
+export type AreaDayItem = {
+  id: string;
+  area_id: string;
+  day: string;
+  item_name: string;
+  start_slot: number;
+  end_slot: number;
+};
+export type AreaDayItemInput = { item_name: string; start_slot: number; end_slot: number };
+
+const PAGE = 1000;
+
+/** Busca todas as linhas, de 1000 em 1000 (a API devolve no máximo 1000 por vez). */
+async function fetchAllPages<T>(
+  build: (from: number, to: number) => PromiseLike<{ data: unknown; error: unknown }>,
+): Promise<T[]> {
+  const out: T[] = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await build(from, from + PAGE - 1);
+    if (error) throw error;
+    const rows = (data ?? []) as T[];
+    out.push(...rows);
+    if (rows.length < PAGE) return out;
+  }
+}
+
+export async function fetchAreaDayPeopleRange(from: string, to: string): Promise<AreaDayPeople[]> {
+  return fetchAllPages<AreaDayPeople>((a, b) =>
+    supabase
+      .from("area_day_people")
+      .select("id, area_id, day, people")
+      .gte("day", from)
+      .lte("day", to)
+      .order("day")
+      .order("id")
+      .range(a, b),
+  );
+}
+
+export async function fetchAreaDayItemsRange(from: string, to: string): Promise<AreaDayItem[]> {
+  return fetchAllPages<AreaDayItem>((a, b) =>
+    supabase
+      .from("area_day_items")
+      .select("id, area_id, day, item_name, start_slot, end_slot")
+      .gte("day", from)
+      .lte("day", to)
+      .order("day")
+      .order("start_slot")
+      .order("id")
+      .range(a, b),
+  );
+}
+
+/** Nomes de item já usados (para sugerir ao digitar e não escrever o mesmo item de jeitos diferentes). */
+export async function fetchItemNames(): Promise<string[]> {
+  const { data, error } = await supabase
+    .from("area_day_items")
+    .select("item_name")
+    .order("day", { ascending: false })
+    .limit(1000);
+  if (error) throw error;
+  const seen = new Map<string, string>();
+  for (const r of (data ?? []) as { item_name: string }[]) {
+    const k = r.item_name.trim().toLowerCase();
+    if (!seen.has(k)) seen.set(k, r.item_name.trim());
+  }
+  return [...seen.values()].sort((a, b) => a.localeCompare(b, "pt-BR"));
+}
+
+/** Grava a QTD CLB do setor no dia (null = apaga). */
+export async function saveAreaDayPeople(area_id: string, day: string, people: number | null) {
+  if (people === null) {
+    const { error } = await supabase.from("area_day_people").delete().eq("area_id", area_id).eq("day", day);
+    if (error) throw error;
+    return;
+  }
+  const { error } = await supabase
+    .from("area_day_people")
+    .upsert({ area_id, day, people }, { onConflict: "area_id,day" });
+  if (error) throw error;
+}
+
+/** Troca os itens do setor no dia pela lista informada. */
+export async function saveAreaDayItems(area_id: string, day: string, items: AreaDayItemInput[]) {
+  const { error: delErr } = await supabase.from("area_day_items").delete().eq("area_id", area_id).eq("day", day);
+  if (delErr) throw delErr;
+  const rows = items
+    .map((i) => ({ ...i, item_name: i.item_name.trim() }))
+    .filter((i) => i.item_name.length > 0)
+    .map((i) => ({ area_id, day, ...i }));
+  if (!rows.length) return;
+  const { error } = await supabase.from("area_day_items").insert(rows);
+  if (error) throw error;
+}
+
+/** Dias com hora extra ligada no período. */
+export async function fetchOvertimeRange(from: string, to: string): Promise<Set<string>> {
+  const { data, error } = await supabase
+    .from("overtime_days")
+    .select("day, enabled")
+    .gte("day", from)
+    .lte("day", to);
+  if (error) throw error;
+  return new Set(((data ?? []) as { day: string; enabled: boolean }[]).filter((d) => d.enabled).map((d) => d.day));
+}
+
+/** Lançamentos do período, todas as páginas (o fetchEntriesRange para em 1000 linhas). */
+export async function fetchEntriesRangeAll(from: string, to: string, machineIds: string[]): Promise<Entry[]> {
+  if (!machineIds.length) return [];
+  return fetchAllPages<Entry>((a, b) =>
+    supabase
+      .from("production_entries")
+      .select("id, machine_id, entry_date, hour_slot, quantity, observation, origem, qtd_codi")
+      .gte("entry_date", from)
+      .lte("entry_date", to)
+      .in("machine_id", machineIds)
+      .order("entry_date")
+      .order("id")
+      .range(a, b),
+  );
+}
+
+/** Metas do período, todas as páginas. */
+export async function fetchGoalsRangeAll(from: string, to: string, machineIds: string[]): Promise<Goal[]> {
+  if (!machineIds.length) return [];
+  return fetchAllPages<Goal>((a, b) =>
+    supabase
+      .from("production_goals")
+      .select("id, machine_id, goal_date, goal")
+      .gte("goal_date", from)
+      .lte("goal_date", to)
+      .in("machine_id", machineIds)
+      .order("goal_date")
+      .order("id")
+      .range(a, b),
+  );
+}

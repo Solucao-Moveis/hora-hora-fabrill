@@ -1,0 +1,497 @@
+import { createFileRoute } from "@tanstack/react-router";
+import { useMemo, useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import {
+  Bar,
+  CartesianGrid,
+  Cell,
+  ComposedChart,
+  Line,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import { AlertTriangle, CheckCircle2, FlaskConical, Users, XCircle } from "lucide-react";
+import { useAuth } from "@/lib/auth-context";
+import {
+  fetchAreas,
+  fetchMachines,
+  fetchGoalsRangeAll,
+  fetchEntriesRangeAll,
+  fetchOvertimeRange,
+  fetchAreaDayPeopleRange,
+  fetchAreaDayItemsRange,
+} from "@/lib/queries";
+import { todayIso } from "@/lib/time-slots";
+import {
+  addDays,
+  calcularDias,
+  calcularItens,
+  listDays,
+  MIN_DIAS_PREVISAO,
+  parseIso,
+  prever,
+  rangeDoPeriodo,
+  resumir,
+  SEM_ITEM,
+  type DiaProd,
+  type Periodo,
+} from "@/lib/produtividade";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { cn } from "@/lib/utils";
+
+export const Route = createFileRoute("/_app/dev-dashboard")({
+  component: DevDashboardPage,
+});
+
+const PERIODOS: { id: Periodo; label: string }[] = [
+  { id: "semana", label: "Esta semana" },
+  { id: "semana_passada", label: "Semana passada" },
+  { id: "mes", label: "Este mês" },
+];
+
+/** Histórico usado na previsão de pessoas. */
+const DIAS_HISTORICO = 60;
+
+const fmtInt = (n: number) => Math.round(n).toLocaleString("pt-BR");
+const fmtDec = (n: number) => n.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const DIA_SEMANA = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
+const fmtDia = (iso: string) => `${DIA_SEMANA[parseIso(iso).getDay()]} ${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+
+function DevDashboardPage() {
+  const { isPcp, isAdmin, isLider, areas: minhasAreas } = useAuth();
+  const fullAccess = isPcp || isAdmin;
+  const [periodo, setPeriodo] = useState<Periodo>("semana");
+  const [areaEscolhida, setAreaEscolhida] = useState<string | null>(null);
+  const hoje = todayIso();
+  const { from, to } = rangeDoPeriodo(periodo, hoje);
+  const histFrom = [from, addDays(to, -(DIAS_HISTORICO - 1))].sort()[0];
+
+  const areasQ = useQuery({ queryKey: ["areas"], queryFn: fetchAreas });
+  const areas = useMemo(() => {
+    const prod = (areasQ.data ?? []).filter((a) => a.mode === "production");
+    if (!fullAccess && isLider) {
+      const ids = new Set(minhasAreas.map((a) => a.id));
+      return prod.filter((a) => ids.has(a.id));
+    }
+    return prod;
+  }, [areasQ.data, fullAccess, isLider, minhasAreas]);
+
+  const areaId =
+    areaEscolhida && areas.some((a) => a.id === areaEscolhida)
+      ? areaEscolhida
+      : (areas.find((a) => a.name.toLowerCase() === "montagem") ?? areas[0])?.id ?? null;
+  const area = areas.find((a) => a.id === areaId);
+
+  const machinesQ = useQuery({
+    queryKey: ["machines", "area", areaId],
+    queryFn: () => fetchMachines([areaId!]),
+    enabled: !!areaId,
+  });
+  const machineIds = useMemo(() => (machinesQ.data ?? []).map((m) => m.id), [machinesQ.data]);
+
+  const dadosQ = useQuery({
+    queryKey: ["dev-dashboard", areaId, histFrom, to, machineIds],
+    enabled: !!areaId && machinesQ.isSuccess,
+    queryFn: async () => {
+      const [goals, entries, overtimeDays, people, items] = await Promise.all([
+        fetchGoalsRangeAll(histFrom, to, machineIds),
+        fetchEntriesRangeAll(histFrom, to, machineIds),
+        fetchOvertimeRange(histFrom, to),
+        fetchAreaDayPeopleRange(histFrom, to),
+        fetchAreaDayItemsRange(histFrom, to),
+      ]);
+      return { goals, entries, overtimeDays, people, items };
+    },
+  });
+
+  const calc = useMemo(() => {
+    if (!dadosQ.data || !machinesQ.data || !areaId) return null;
+    const { goals, entries, overtimeDays, people, items } = dadosQ.data;
+    const peopleByDay = new Map(people.filter((p) => p.area_id === areaId).map((p) => [p.day, p.people]));
+    const base = {
+      machines: machinesQ.data,
+      goals,
+      entries,
+      overtimeDays,
+      peopleByDay,
+      items: items.filter((i) => i.area_id === areaId),
+    };
+    const temDado = (d: DiaProd) => d.meta > 0 || d.produzido !== 0;
+    const dias = calcularDias({ ...base, days: listDays(from, to) }).filter(temDado);
+    const historico = calcularDias({ ...base, days: listDays(histFrom, to) }).filter(temDado);
+    const resumo = resumir(dias);
+    return {
+      dias,
+      resumo,
+      itens: calcularItens({ ...base, days: listDays(from, to) }),
+      previsao: prever(historico, resumo.mediaMeta),
+    };
+  }, [dadosQ.data, machinesQ.data, areaId, from, to, histFrom]);
+
+  return (
+    <div className="space-y-5">
+      {/* Faixa de desenvolvimento */}
+      <div className="flex items-center gap-2 rounded-xl border border-primary/30 bg-primary/5 px-4 py-2.5 text-sm text-foreground">
+        <FlaskConical className="h-4 w-4 shrink-0 text-primary" />
+        <span>
+          <strong className="font-semibold">Em desenvolvimento.</strong>{" "}
+          <span className="text-muted-foreground">Os números ainda estão sendo conferidos e podem mudar.</span>
+        </span>
+      </div>
+
+      {/* Título e filtros */}
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">Produtividade</h1>
+          <p className="text-sm text-muted-foreground">
+            {area?.name ?? "—"} · {fmtDia(from)} a {fmtDia(to)}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Select value={areaId ?? undefined} onValueChange={setAreaEscolhida}>
+            <SelectTrigger className="h-9 w-[180px]">
+              <SelectValue placeholder="Setor" />
+            </SelectTrigger>
+            <SelectContent>
+              {areas.map((a) => (
+                <SelectItem key={a.id} value={a.id}>
+                  {a.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <div className="inline-flex rounded-lg border bg-card p-0.5">
+            {PERIODOS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => setPeriodo(p.id)}
+                className={cn(
+                  "rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
+                  periodo === p.id ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {dadosQ.isError ? (
+        <Card>
+          <CardContent className="py-10 text-center text-sm text-destructive">
+            Não foi possível carregar os dados: {(dadosQ.error as { message?: string })?.message ?? "erro"}
+          </CardContent>
+        </Card>
+      ) : !calc ? (
+        <Card>
+          <CardContent className="py-10 text-center text-sm text-muted-foreground">Carregando…</CardContent>
+        </Card>
+      ) : (
+        <Conteudo calc={calc} />
+      )}
+    </div>
+  );
+}
+
+type Calc = {
+  dias: DiaProd[];
+  resumo: ReturnType<typeof resumir>;
+  itens: ReturnType<typeof calcularItens>;
+  previsao: ReturnType<typeof prever>;
+};
+
+function Conteudo({ calc }: { calc: Calc }) {
+  const { dias, resumo, itens, previsao } = calc;
+  const pctBatida = resumo.diasComMeta ? resumo.diasBatidos / resumo.diasComMeta : 0;
+
+  if (!dias.length) {
+    return (
+      <Card>
+        <CardContent className="py-10 text-center text-sm text-muted-foreground">
+          Nenhuma meta ou produção lançada neste período.
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <>
+      {/* 4 números do topo */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Kpi titulo="Produzido" valor={fmtInt(resumo.produzido)} rodape={`meta ${fmtInt(resumo.metaTotal)}`} />
+        <Kpi
+          titulo="Meta batida"
+          valor={
+            <>
+              {resumo.diasBatidos}
+              <span className="text-base font-medium text-muted-foreground"> de {resumo.diasComMeta} dias</span>
+            </>
+          }
+          rodape={
+            <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+              <div className="h-full rounded-full bg-primary" style={{ width: `${pctBatida * 100}%` }} />
+            </div>
+          }
+        />
+        <Kpi
+          titulo="Média por dia"
+          valor={resumo.mediaProduzido !== null ? fmtInt(resumo.mediaProduzido) : "—"}
+          rodape={
+            resumo.mediaMeta !== null ? (
+              <span className={cn(resumo.mediaProduzido! >= resumo.mediaMeta ? "text-success" : "text-destructive")}>
+                meta média {fmtInt(resumo.mediaMeta)}
+              </span>
+            ) : (
+              "sem meta no período"
+            )
+          }
+        />
+        <Kpi
+          titulo="Peças / pessoa / hora"
+          valor={resumo.ppph !== null ? fmtDec(resumo.ppph) : "—"}
+          rodape={
+            resumo.mediaPessoas !== null
+              ? `média de ${fmtDec(resumo.mediaPessoas)} pessoas`
+              : "falta a QTD CLB nas Metas"
+          }
+        />
+      </div>
+
+      {/* Gráfico */}
+      <Card>
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-2">
+          <CardTitle className="text-base">Meta x Produzido por dia</CardTitle>
+          <div className="flex items-center gap-4 text-xs text-muted-foreground">
+            <span className="flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-sm bg-primary" /> Produzido (bateu)
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-sm bg-primary/35" /> Produzido (não bateu)
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="h-0.5 w-4 rounded bg-foreground/70" /> Meta
+            </span>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <GraficoDias dias={dias} />
+        </CardContent>
+      </Card>
+
+      {/* Dia a dia */}
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="text-base">Dia a dia</CardTitle>
+        </CardHeader>
+        <CardContent className="overflow-x-auto">
+          <table className="w-full min-w-[560px] text-sm">
+            <thead>
+              <tr className="border-b text-xs uppercase tracking-wide text-muted-foreground">
+                <th className="py-2 text-left font-medium">Dia</th>
+                <th className="py-2 text-right font-medium">Meta</th>
+                <th className="py-2 text-right font-medium">Produzido</th>
+                <th className="py-2 text-center font-medium">Bateu</th>
+                <th className="py-2 text-right font-medium">Pessoas</th>
+                <th className="py-2 text-right font-medium">Horas</th>
+                <th className="py-2 text-right font-medium">Peças/pessoa/h</th>
+              </tr>
+            </thead>
+            <tbody>
+              {dias.map((d) => (
+                <tr key={d.day} className="border-b last:border-0">
+                  <td className="py-2 font-medium capitalize">
+                    {fmtDia(d.day)}
+                    {d.overtime && <span className="ml-1.5 text-[10px] font-semibold text-primary">H.EXTRA</span>}
+                  </td>
+                  <td className="py-2 text-right tabular-nums">{d.meta > 0 ? fmtInt(d.meta) : "—"}</td>
+                  <td className="py-2 text-right font-semibold tabular-nums">{fmtInt(d.produzido)}</td>
+                  <td className="py-2 text-center">
+                    {d.bateu === null ? (
+                      <span className="text-muted-foreground">—</span>
+                    ) : d.bateu ? (
+                      <CheckCircle2 className="mx-auto h-4 w-4 text-success" aria-label="bateu" />
+                    ) : (
+                      <XCircle className="mx-auto h-4 w-4 text-destructive" aria-label="não bateu" />
+                    )}
+                  </td>
+                  <td className="py-2 text-right tabular-nums">{d.pessoas ?? <span className="text-muted-foreground">—</span>}</td>
+                  <td className="py-2 text-right tabular-nums text-muted-foreground">{fmtDec(d.horas)}</td>
+                  <td className="py-2 text-right tabular-nums">{d.ppph !== null ? fmtDec(d.ppph) : <span className="text-muted-foreground">—</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </CardContent>
+      </Card>
+
+      {/* Por item */}
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="text-base">Por item</CardTitle>
+        </CardHeader>
+        <CardContent className="overflow-x-auto">
+          {itens.length === 0 || (itens.length === 1 && itens[0].item === SEM_ITEM) ? (
+            <p className="py-4 text-sm text-muted-foreground">
+              Nenhum item marcado neste período. O PCP marca o item do dia na tela Metas, embaixo do nome do setor.
+            </p>
+          ) : (
+            <table className="w-full min-w-[560px] text-sm">
+              <thead>
+                <tr className="border-b text-xs uppercase tracking-wide text-muted-foreground">
+                  <th className="py-2 text-left font-medium">Item</th>
+                  <th className="py-2 text-right font-medium">Produzido</th>
+                  <th className="py-2 text-right font-medium">Horas</th>
+                  <th className="py-2 text-right font-medium">Peças/hora</th>
+                  <th className="py-2 text-right font-medium">Peças/pessoa/h</th>
+                  <th className="py-2 text-right font-medium">Dias</th>
+                </tr>
+              </thead>
+              <tbody>
+                {itens.map((it) => (
+                  <tr key={it.item} className={cn("border-b last:border-0", it.item === SEM_ITEM && "text-muted-foreground")}>
+                    <td className="py-2 font-medium">{it.item}</td>
+                    <td className="py-2 text-right font-semibold tabular-nums">{fmtInt(it.produzido)}</td>
+                    <td className="py-2 text-right tabular-nums">{it.item === SEM_ITEM ? "—" : fmtInt(it.horas)}</td>
+                    <td className="py-2 text-right tabular-nums">{it.porHora !== null ? fmtDec(it.porHora) : "—"}</td>
+                    <td className="py-2 text-right tabular-nums">{it.ppph !== null ? fmtDec(it.ppph) : "—"}</td>
+                    <td className="py-2 text-right tabular-nums">{it.dias}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Previsão + conferência */}
+      <div className="grid gap-3 md:grid-cols-2">
+        <Card>
+          <CardContent className="flex gap-3 py-4">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <Users className="h-4 w-4" />
+            </div>
+            <div className="text-sm">
+              <p className="font-semibold">Previsão de pessoas</p>
+              {previsao.ok ? (
+                <p className="mt-0.5 text-muted-foreground">
+                  Para a meta de <strong className="text-foreground">{fmtInt(previsao.meta)}</strong> num dia de{" "}
+                  {previsao.horas}h, no ritmo do histórico ({fmtDec(previsao.ppph)} peças/pessoa/h), precisa de umas{" "}
+                  <strong className="text-foreground">{previsao.pessoas} pessoas</strong>.
+                </p>
+              ) : (
+                <p className="mt-0.5 text-muted-foreground">
+                  Ainda juntando dados: {Math.min(previsao.diasComDado, MIN_DIAS_PREVISAO)} de {MIN_DIAS_PREVISAO} dias com QTD CLB
+                  {previsao.diasComDado >= MIN_DIAS_PREVISAO ? " (falta meta no período)" : ""}.
+                </p>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+        <Card className={cn(resumo.diasMetaErrada.length > 0 && "border-destructive/50 bg-destructive/5")}>
+          <CardContent className="flex gap-3 py-4">
+            <div
+              className={cn(
+                "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg",
+                resumo.diasMetaErrada.length ? "bg-destructive/10 text-destructive" : "bg-success/10 text-success",
+              )}
+            >
+              {resumo.diasMetaErrada.length ? <AlertTriangle className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
+            </div>
+            <div className="text-sm">
+              <p className="font-semibold">Conferência da meta</p>
+              {resumo.diasMetaErrada.length ? (
+                <p className="mt-0.5 text-destructive">
+                  Meta calculada errada em {resumo.diasMetaErrada.map((d) => fmtDia(d.day)).join(", ")}: a soma das
+                  metas dos postos não bate com a soma da meta hora a hora.
+                </p>
+              ) : (
+                <p className="mt-0.5 text-muted-foreground">
+                  Ok. A meta foi somada de 2 jeitos (pelos postos e hora a hora) e deu igual em todos os dias.
+                </p>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    </>
+  );
+}
+
+function Kpi({ titulo, valor, rodape }: { titulo: string; valor: ReactNode; rodape: ReactNode }) {
+  return (
+    <Card>
+      <CardContent className="space-y-1 p-4">
+        <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{titulo}</p>
+        <p className="text-3xl font-bold tabular-nums tracking-tight">{valor}</p>
+        <div className="text-xs text-muted-foreground">{rodape}</div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function GraficoDias({ dias }: { dias: DiaProd[] }) {
+  const data = dias.map((d) => ({
+    dia: fmtDia(d.day),
+    produzido: d.produzido,
+    meta: d.meta > 0 ? d.meta : null,
+    bateu: d.bateu,
+  }));
+  return (
+    <div className="h-64 w-full">
+      <ResponsiveContainer width="100%" height="100%">
+        <ComposedChart data={data} margin={{ top: 8, right: 8, left: -8, bottom: 0 }} barCategoryGap="28%">
+          <CartesianGrid vertical={false} stroke="var(--border)" />
+          <XAxis dataKey="dia" tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} />
+          <YAxis
+            tickLine={false}
+            axisLine={false}
+            width={48}
+            tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
+            tickFormatter={(v: number) => v.toLocaleString("pt-BR")}
+          />
+          <Tooltip
+            cursor={{ fill: "var(--muted)", opacity: 0.5 }}
+            content={({ active, payload, label }) => {
+              if (!active || !payload?.length) return null;
+              const p = payload[0].payload as (typeof data)[number];
+              return (
+                <div className="rounded-lg border bg-popover px-3 py-2 text-xs shadow-md">
+                  <p className="mb-1 font-semibold capitalize">{label}</p>
+                  <p>
+                    Produzido: <strong className="tabular-nums">{fmtInt(p.produzido)}</strong>
+                  </p>
+                  <p>
+                    Meta: <strong className="tabular-nums">{p.meta !== null ? fmtInt(p.meta) : "—"}</strong>
+                  </p>
+                  {p.bateu !== null && (
+                    <p className={p.bateu ? "text-success" : "text-destructive"}>{p.bateu ? "Bateu a meta" : "Não bateu"}</p>
+                  )}
+                </div>
+              );
+            }}
+          />
+          <Bar dataKey="produzido" radius={[4, 4, 0, 0]} maxBarSize={44}>
+            {data.map((d) => (
+              <Cell key={d.dia} fill="var(--primary)" fillOpacity={d.bateu === false ? 0.35 : 1} />
+            ))}
+          </Bar>
+          <Line
+            type="linear"
+            dataKey="meta"
+            stroke="var(--foreground)"
+            strokeOpacity={0.7}
+            strokeWidth={2}
+            dot={{ r: 4, fill: "var(--background)", strokeWidth: 2 }}
+            activeDot={{ r: 5 }}
+            connectNulls
+          />
+        </ComposedChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}

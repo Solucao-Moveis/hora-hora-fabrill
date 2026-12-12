@@ -13,18 +13,24 @@ import {
   createPrototypeTask,
   updatePrototypeTaskStatus,
   deletePrototypeTask,
+  fetchAreaDayPeopleRange,
+  fetchAreaDayItemsRange,
+  fetchItemNames,
+  saveAreaDayPeople,
+  saveAreaDayItems,
+  type AreaDayItemInput,
   type PrototypeTask,
 } from "@/lib/queries";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { DatePicker } from "@/components/app/DatePicker";
-import { todayIso, formatDateBR } from "@/lib/time-slots";
+import { todayIso, formatDateBR, getApontamentoSlots, getGoalTimeSlots, type TimeSlot } from "@/lib/time-slots";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
-import { Lock, Save, Plus, Trash2, CheckCircle2, XCircle, AlertCircle } from "lucide-react";
+import { Lock, Save, Plus, Trash2, CheckCircle2, XCircle, AlertCircle, Users, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { agruparPorSubsetor } from "@/lib/subsetores";
@@ -40,6 +46,9 @@ function MetasPage() {
   // Local pending edits per machine — saved in batch by the sector button
   const [pending, setPending] = useState<Record<string, number>>({});
   const [savingArea, setSavingArea] = useState<string | null>(null);
+  // QTD CLB e itens do dia por setor, editados e salvos junto com as metas
+  const [pendingPeople, setPendingPeople] = useState<Record<string, string>>({});
+  const [pendingItems, setPendingItems] = useState<Record<string, AreaDayItemInput[]>>({});
 
   const areasQ = useQuery({ queryKey: ["areas"], queryFn: fetchAreas });
   const machinesQ = useQuery({
@@ -54,6 +63,22 @@ function MetasPage() {
     queryKey: ["overtime", date],
     queryFn: () => fetchOvertime(date),
   });
+  const peopleQ = useQuery({
+    queryKey: ["area_day_people", date],
+    queryFn: () => fetchAreaDayPeopleRange(date, date),
+  });
+  const itemsQ = useQuery({
+    queryKey: ["area_day_items", date],
+    queryFn: () => fetchAreaDayItemsRange(date, date),
+  });
+  const itemNamesQ = useQuery({ queryKey: ["item_names"], queryFn: fetchItemNames });
+  const extrasErro = peopleQ.isError || itemsQ.isError;
+
+  // Troca de dia: descarta o que não foi salvo de pessoas/itens
+  useEffect(() => {
+    setPendingPeople({});
+    setPendingItems({});
+  }, [date]);
 
   const taskAreaIds = useMemo(
     () => (areasQ.data ?? []).filter((a) => a.mode === 'tasks').map((a) => a.id),
@@ -131,14 +156,47 @@ function MetasPage() {
             const pendingVal = pending[m.id];
             return s + (pendingVal ?? g?.goal ?? 0);
           }, 0);
-          const areaHasPending = areaMachines.some((m) => pending[m.id] !== undefined);
+          const savedPeople = peopleQ.data?.find((p) => p.area_id === area.id)?.people ?? null;
+          const peopleVal = pendingPeople[area.id] ?? (savedPeople !== null ? String(savedPeople) : "");
+          const savedItems: AreaDayItemInput[] = (itemsQ.data ?? [])
+            .filter((i) => i.area_id === area.id)
+            .map((i) => ({ item_name: i.item_name, start_slot: i.start_slot, end_slot: i.end_slot }));
+          const itemsVal = pendingItems[area.id] ?? savedItems;
+          const peoplePending = pendingPeople[area.id] !== undefined;
+          const itemsPending = pendingItems[area.id] !== undefined;
+          const areaHasPending =
+            areaMachines.some((m) => pending[m.id] !== undefined) || peoplePending || itemsPending;
           return (
             <Card key={area.id}>
-              <CardHeader className="flex flex-row items-center justify-between bg-muted/40 py-3">
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 bg-muted/40 py-3">
                 <CardTitle className="text-base">{area.name}</CardTitle>
-                <Badge variant="secondary">Total: {areaTotal}</Badge>
+                <div className="flex items-center gap-2">
+                  <label className="flex h-9 items-center gap-2 rounded-lg border bg-card pl-3 pr-1">
+                    <Users className="h-3.5 w-3.5 text-muted-foreground" />
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">QTD CLB</span>
+                    <Input
+                      type="number"
+                      min={0}
+                      inputMode="numeric"
+                      value={peopleVal}
+                      disabled={extrasErro}
+                      placeholder="0"
+                      onChange={(e) => setPendingPeople((p) => ({ ...p, [area.id]: e.target.value }))}
+                      className="h-7 w-16 border-0 bg-muted/60 px-1 text-center font-bold shadow-none focus-visible:ring-1"
+                    />
+                  </label>
+                  <Badge variant="secondary">Total: {areaTotal}</Badge>
+                </div>
               </CardHeader>
               <CardContent className="grid grid-cols-1 gap-3 pt-4 sm:grid-cols-2 lg:grid-cols-3">
+                <ItensDoDia
+                  date={date}
+                  items={itemsVal}
+                  sugestoes={itemNamesQ.data ?? []}
+                  disabled={extrasErro}
+                  erro={extrasErro}
+                  onChange={(items) => setPendingItems((p) => ({ ...p, [area.id]: items }))}
+                />
                 {agruparPorSubsetor(areaMachines).map((grupo) => (
                 <Fragment key={grupo.subsetor ?? "geral"}>
                 {grupo.subsetor && (
@@ -183,9 +241,36 @@ function MetasPage() {
                         const toSave = areaMachines
                           .map((m) => ({ id: m.id, val: pending[m.id] }))
                           .filter((x) => x.val !== undefined);
+                        if (itemsPending && sobreposicao(itemsVal)) {
+                          throw new Error("Dois itens estão no mesmo horário. Ajuste antes de salvar.");
+                        }
                         for (const item of toSave) {
                           await upsertGoal(item.id, date, item.val!, user!.id);
                         }
+                        if (peoplePending) {
+                          const raw = pendingPeople[area.id].trim();
+                          const n = raw === "" ? null : Math.round(Number(raw));
+                          if (n !== null && (Number.isNaN(n) || n < 0)) throw new Error("QTD CLB inválida");
+                          await saveAreaDayPeople(area.id, date, n);
+                        }
+                        if (itemsPending) {
+                          await saveAreaDayItems(area.id, date, itemsVal);
+                        }
+                        setPendingPeople((p) => {
+                          const next = { ...p };
+                          delete next[area.id];
+                          return next;
+                        });
+                        setPendingItems((p) => {
+                          const next = { ...p };
+                          delete next[area.id];
+                          return next;
+                        });
+                        await Promise.all([
+                          qc.invalidateQueries({ queryKey: ["area_day_people", date] }),
+                          qc.invalidateQueries({ queryKey: ["area_day_items", date] }),
+                          qc.invalidateQueries({ queryKey: ["item_names"] }),
+                        ]);
                         setPending((p) => {
                           const next = { ...p };
                           for (const item of toSave) delete next[item.id];
@@ -202,7 +287,7 @@ function MetasPage() {
                     }}
                   >
                     <Save className="h-4 w-4" />
-                    {savingArea === area.id ? "Salvando..." : `Salvar metas de ${area.name}`}
+                    {savingArea === area.id ? "Salvando..." : `Salvar ${area.name}`}
                   </Button>
                 </div>
               </CardContent>
@@ -211,6 +296,143 @@ function MetasPage() {
         })}
       </div>
     </div>
+  );
+}
+
+// ──────────────────────────────────────────────────────────
+// Itens do dia do setor (nome + das X até Y horas)
+// ──────────────────────────────────────────────────────────
+
+/** Algum item cruza o horário de outro? */
+function sobreposicao(items: AreaDayItemInput[]): boolean {
+  const v = items.filter((i) => i.item_name.trim());
+  return v.some((a, i) => v.some((b, j) => i < j && a.start_slot <= b.end_slot && b.start_slot <= a.end_slot));
+}
+
+function ItensDoDia({
+  date,
+  items,
+  sugestoes,
+  disabled,
+  erro,
+  onChange,
+}: {
+  date: string;
+  items: AreaDayItemInput[];
+  sugestoes: string[];
+  disabled: boolean;
+  erro: boolean;
+  onChange: (items: AreaDayItemInput[]) => void;
+}) {
+  const slots: TimeSlot[] = getApontamentoSlots(date);
+  const ultimoNormal = getGoalTimeSlots(false, date).at(-1)?.index ?? slots.at(-1)!.index;
+  const listId = `itens-sugestoes-${date}`;
+  const cruzados = new Set<number>();
+  items.forEach((a, i) =>
+    items.forEach((b, j) => {
+      if (i !== j && a.item_name.trim() && b.item_name.trim() && a.start_slot <= b.end_slot && b.start_slot <= a.end_slot) {
+        cruzados.add(i);
+        cruzados.add(j);
+      }
+    }),
+  );
+  const set = (i: number, patch: Partial<AreaDayItemInput>) =>
+    onChange(items.map((it, k) => (k === i ? { ...it, ...patch } : it)));
+
+  return (
+    <div className="col-span-full space-y-2 rounded-lg border border-dashed bg-muted/20 p-3">
+      <div className="flex items-center justify-between">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Itens do dia</span>
+        {erro && <span className="text-[11px] text-destructive">Indisponível: falta rodar o SQL de pessoas e itens.</span>}
+      </div>
+      <datalist id={listId}>
+        {sugestoes.map((n) => (
+          <option key={n} value={n} />
+        ))}
+      </datalist>
+      {items.map((it, i) => (
+        <div key={i} className="flex flex-wrap items-center gap-2">
+          <Input
+            list={listId}
+            value={it.item_name}
+            disabled={disabled}
+            maxLength={120}
+            placeholder="Nome do item (ex.: CJA-06B)"
+            onChange={(e) => set(i, { item_name: e.target.value })}
+            className={cn("h-9 min-w-[180px] flex-1 bg-card", cruzados.has(i) && "border-destructive")}
+          />
+          <span className="text-xs text-muted-foreground">das</span>
+          <SlotSelect
+            slots={slots}
+            value={it.start_slot}
+            disabled={disabled}
+            onChange={(v) => set(i, { start_slot: v, end_slot: Math.max(v, it.end_slot) })}
+          />
+          <span className="text-xs text-muted-foreground">até</span>
+          <SlotSelect
+            slots={slots.filter((s) => s.index >= it.start_slot)}
+            value={it.end_slot}
+            disabled={disabled}
+            onChange={(v) => set(i, { end_slot: v })}
+          />
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="h-9 w-9 text-muted-foreground hover:text-destructive"
+            disabled={disabled}
+            onClick={() => onChange(items.filter((_, k) => k !== i))}
+            aria-label="Remover item"
+          >
+            <X className="h-4 w-4" />
+          </Button>
+        </div>
+      ))}
+      {cruzados.size > 0 && (
+        <p className="text-xs text-destructive">Dois itens estão no mesmo horário. Ajuste as horas.</p>
+      )}
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="h-8 bg-card"
+        disabled={disabled}
+        onClick={() => {
+          const ultimo = items.at(-1);
+          const inicio = ultimo ? Math.min(ultimo.end_slot + 1, slots.at(-1)!.index) : slots[0].index;
+          onChange([...items, { item_name: "", start_slot: inicio, end_slot: Math.max(inicio, ultimoNormal) }]);
+        }}
+      >
+        <Plus className="h-3.5 w-3.5" /> Adicionar item
+      </Button>
+    </div>
+  );
+}
+
+function SlotSelect({
+  slots,
+  value,
+  disabled,
+  onChange,
+}: {
+  slots: TimeSlot[];
+  value: number;
+  disabled: boolean;
+  onChange: (v: number) => void;
+}) {
+  return (
+    <select
+      value={value}
+      disabled={disabled}
+      onChange={(e) => onChange(Number(e.target.value))}
+      className="h-9 rounded-md border bg-card px-2 text-sm font-medium"
+    >
+      {slots.map((s) => (
+        <option key={s.index} value={s.index}>
+          {s.label}
+        </option>
+      ))}
+    </select>
   );
 }
 

@@ -37,7 +37,40 @@ import {
 // (Compras é a referência). Veja DESIGN-SYSTEM.md.
 // ============================================================
 
-export type NavItem = { to: string; label: string; icon: LucideIcon; primary?: boolean };
+export type NavItem = {
+  to: string;
+  label: string;
+  icon: LucideIcon;
+  primary?: boolean;
+  /** Tela em ajuste: mostra o selo "DEV" com a bolinha piscando. */
+  dev?: boolean;
+};
+
+/** Bolinha laranja piscando devagar (tela em desenvolvimento). */
+function DevDot({ className }: { className?: string }) {
+  return (
+    <span className={cn("relative flex h-2 w-2 shrink-0", className)} aria-hidden>
+      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary opacity-60 [animation-duration:2s]" />
+      <span className="relative inline-flex h-2 w-2 rounded-full bg-primary" />
+    </span>
+  );
+}
+
+/** Selo "DEV" ao lado do nome da aba. */
+function DevBadge({ className }: { className?: string }) {
+  return (
+    <span
+      className={cn(
+        "ml-auto inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] font-bold leading-none tracking-wider text-primary",
+        className,
+      )}
+      title="Em desenvolvimento"
+    >
+      <DevDot />
+      DEV
+    </span>
+  );
+}
 
 export type AppShellProps = {
   /** Marca exibida no topo da sidebar. */
@@ -115,9 +148,15 @@ export function AppShell({
                   return (
                     <SidebarMenuItem key={item.to}>
                       <SidebarMenuButton asChild isActive={active} tooltip={item.label}>
-                        <Link to={item.to}>
+                        <Link to={item.to} className="relative">
                           <Icon />
                           <span>{item.label}</span>
+                          {item.dev && (
+                            <>
+                              <DevBadge className="group-data-[collapsible=icon]:hidden" />
+                              <DevDot className="absolute right-1 top-1 hidden group-data-[collapsible=icon]:flex" />
+                            </>
+                          )}
                         </Link>
                       </SidebarMenuButton>
                     </SidebarMenuItem>
@@ -183,7 +222,10 @@ export function AppShell({
                     active ? "text-primary" : "text-muted-foreground",
                   )}
                 >
-                  <Icon className="h-5 w-5" />
+                  <span className="relative">
+                    <Icon className="h-5 w-5" />
+                    {item.dev && <DevDot className="absolute -right-1.5 -top-1" />}
+                  </span>
                   <span className="max-w-full truncate px-1">{item.label}</span>
                 </Link>
               );
@@ -218,7 +260,10 @@ export function AppShell({
                             active ? "border-primary text-primary" : "text-foreground",
                           )}
                         >
-                          <Icon className="h-5 w-5" />
+                          <span className="relative">
+                            <Icon className="h-5 w-5" />
+                            {item.dev && <DevDot className="absolute -right-1.5 -top-1" />}
+                          </span>
                           <span>{item.label}</span>
                         </Link>
                       );

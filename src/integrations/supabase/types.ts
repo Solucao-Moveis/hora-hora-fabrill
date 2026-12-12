@@ -14,6 +14,72 @@ export type Database = {
   }
   public: {
     Tables: {
+      area_day_items: {
+        Row: {
+          area_id: string
+          created_at: string
+          created_by: string | null
+          day: string
+          end_slot: number
+          id: string
+          item_name: string
+          start_slot: number
+          updated_at: string
+        }
+        Insert: {
+          area_id: string
+          created_at?: string
+          created_by?: string | null
+          day: string
+          end_slot: number
+          id?: string
+          item_name: string
+          start_slot: number
+          updated_at?: string
+        }
+        Update: {
+          area_id?: string
+          created_at?: string
+          created_by?: string | null
+          day?: string
+          end_slot?: number
+          id?: string
+          item_name?: string
+          start_slot?: number
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      area_day_people: {
+        Row: {
+          area_id: string
+          created_at: string
+          created_by: string | null
+          day: string
+          id: string
+          people: number
+          updated_at: string
+        }
+        Insert: {
+          area_id: string
+          created_at?: string
+          created_by?: string | null
+          day: string
+          id?: string
+          people: number
+          updated_at?: string
+        }
+        Update: {
+          area_id?: string
+          created_at?: string
+          created_by?: string | null
+          day?: string
+          id?: string
+          people?: number
+          updated_at?: string
+        }
+        Relationships: []
+      }
       areas: {
         Row: {
           created_at: string
